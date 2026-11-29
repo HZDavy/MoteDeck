@@ -179,6 +179,15 @@
         "bug",
         "code"
       ]
+    },
+    {
+      "login": "ZiChu365",
+      "name": "ZiChu365",
+      "avatar_url": "https://avatars.githubusercontent.com/u/319907147?v=4",
+      "profile": "https://github.com/ZiChu365",
+      "contributions": [
+        "bug"
+      ]
     }
   ],
   "commitType": "docs",
