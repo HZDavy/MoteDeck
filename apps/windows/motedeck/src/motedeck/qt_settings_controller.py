@@ -8060,9 +8060,11 @@ class SettingsController(QObject):
                 identity = store.ensure_app(
                     display,
                     process,
-                    # A new application starts from the global layout; the
-                    # caller decides whether it becomes the edit target.
-                    app_profiles.snapshot(self._bindings, profile),
+                    # A new application starts empty: every button is disabled
+                    # until the user configures it here. Copying the global
+                    # layout in would make the two layouts share actions the
+                    # user never set for this application.
+                    app_profiles.snapshot({}, profile),
                 )
             entry = store.get(identity)
             # Follow the Logi Options+ flow: adding an application starts

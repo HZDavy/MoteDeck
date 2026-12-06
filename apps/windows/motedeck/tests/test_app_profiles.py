@@ -114,7 +114,7 @@ class AppProfileStoreTests(unittest.TestCase):
 
     # -- resolution --------------------------------------------------------
 
-    def test_resolve_mapping_overlays_only_the_defined_buttons_and_triggers(self):
+    def test_resolve_mapping_replaces_the_global_layout_instead_of_merging(self):
         original = copy.deepcopy(self.bindings)
         override = {
             "bindings": {"ok": {"kind": "escape", "keys": []}},
@@ -123,14 +123,15 @@ class AppProfileStoreTests(unittest.TestCase):
         }
         resolved = app_profiles.resolve_mapping(self.bindings, override, self.profile)
         self.assertEqual(resolved["bindings"]["ok"], {"kind": "escape", "keys": []})
-        # Every button the profile does not mention still comes from the global layout.
-        for button, action in original["bindings"].items():
+        # Nothing is inherited: every button the profile does not mention is disabled.
+        for button in original["bindings"]:
             if button != "ok":
-                self.assertEqual(resolved["bindings"][button], action)
+                self.assertEqual(resolved["bindings"][button],
+                                 {"kind": "disabled", "keys": []}, button)
         self.assertEqual(resolved["secondary_bindings"]["ok"]["long_press"]["kind"],
                          "mouse_left_hold")
-        self.assertEqual(resolved["secondary_bindings"]["ok"].get("double_click"),
-                         original["secondary_bindings"].get("ok", {}).get("double_click"))
+        # A global long-press must not leak into an app profile that never set one.
+        self.assertNotIn("double_click", resolved["secondary_bindings"].get("ok", {}))
         self.assertEqual(resolved["display_notes"]["ok"]["single_click"], "确认")
         self.assertEqual(resolved["physical_bindings"], original["physical_bindings"])
         self.assertEqual(self.bindings, original)

@@ -337,11 +337,18 @@ def project_mapping(mapping: dict, source_profile: str,
 
 def resolve_mapping(bindings: dict, override: dict | None,
                     profile: str = device_catalog.RC003_ID) -> dict:
-    """Lay one app profile over the global bindings, button by button.
+    """Return the mapping one app profile stands for; it replaces the global one.
 
-    An app profile only wins for the buttons and triggers it actually defines;
-    everything else keeps the global action. ``physical_bindings`` and any other
-    key the mapping format does not own are passed through untouched.
+    An application profile is a *complete* configuration. Every button and every
+    gesture it does not define stays disabled instead of inheriting the global
+    layout: otherwise a global long-press would silently disable the button's
+    whole-press key hold inside that application, and the settings window would
+    keep showing an action the user never set for that app.
+
+    ``combo_bindings``, ``physical_bindings`` and any other key the mapping
+    document does not own are still passed through untouched - an app profile
+    has no way to store them, so clearing them would remove functionality the
+    user could not restore from that profile.
     """
     result = copy.deepcopy(bindings)
     if override is None:
@@ -349,15 +356,12 @@ def resolve_mapping(bindings: dict, override: dict | None,
     if profile not in PROFILES:
         raise ValueError("此配置的遥控器型号不受支持。")
     patch = validate_mapping(override, profile, partial=True)
-    result["bindings"] = {**result.get("bindings", {}), **patch["bindings"]}
-    secondary = {button: dict(actions) for button, actions in result.get("secondary_bindings", {}).items()}
-    for button, actions in patch["secondary_bindings"].items():
-        secondary[button] = {**secondary.get(button, {}), **actions}
-    result["secondary_bindings"] = secondary
-    notes = {button: dict(value) for button, value in result.get("display_notes", {}).items()}
-    for button, value in patch["display_notes"].items():
-        notes[button] = {**notes.get(button, {}), **value}
-    result["display_notes"] = notes
+    disabled = {"kind": key_mapping.ActionKind.DISABLED.value, "keys": []}
+    isolated = {button: copy.deepcopy(disabled) for button in remote_layout.button_order(profile)}
+    isolated.update(copy.deepcopy(patch["bindings"]))
+    result["bindings"] = isolated
+    result["secondary_bindings"] = copy.deepcopy(patch["secondary_bindings"])
+    result["display_notes"] = copy.deepcopy(patch["display_notes"])
     return result
 
 
