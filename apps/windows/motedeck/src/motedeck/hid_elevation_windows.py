@@ -82,7 +82,9 @@ HELPER_PROTOCOL_VERSION = 1
 # from a flat PNG to a generated multi-size .ico.
 # Generation 25 refreshes the digest after the Windows app directory moved
 # from rc003 to motedeck.
-HELPER_GENERATION = 25
+# Generation 26 refreshes the digest after the Chromecast HID tap script
+# gained failure diagnostics and the GATT fallback.
+HELPER_GENERATION = 26
 TASK_CONTRACT_VERSION = 5
 MANIFEST_FILENAME = "helper-manifest.json"
 INJECTION_RESULT_FILENAME = "hid-injection-result.json"
