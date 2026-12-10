@@ -229,6 +229,7 @@ MoteDeck 由 Mote（远程、轻巧）和 Deck（控制面板）组成。
       <td align="center" valign="top" width="12.5%"><a href="https://github.com/AndydevCn"><img src="https://avatars.githubusercontent.com/u/65384708?v=4&size=80" width="80px" height="80px" alt="Andy"/><br /><sub><b>Andy</b></sub></a><br /><a href="#ideas-AndydevCn" title="Ideas, Planning, & Feedback">🤔</a></td>
       <td align="center" valign="top" width="12.5%"><a href="https://github.com/huguochen"><img src="https://avatars.githubusercontent.com/u/30554404?v=4&size=80" width="80px" height="80px" alt="hgc"/><br /><sub><b>hgc</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3Ahuguochen" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="12.5%"><a href="https://github.com/Atange2023"><img src="https://avatars.githubusercontent.com/u/132559702?v=4&size=80" width="80px" height="80px" alt="Atange2023"/><br /><sub><b>Atange2023</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3AAtange2023" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="12.5%"><a href="https://github.com/360686531"><img src="https://avatars.githubusercontent.com/u/43776335?v=4&size=80" width="80px" height="80px" alt="bytewrench"/><br /><sub><b>bytewrench</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3A360686531" title="Bug reports">🐛</a></td>
     </tr>
   </tbody>
   <tfoot>
