@@ -359,6 +359,15 @@
       "contributions": [
         "bug"
       ]
+    },
+    {
+      "login": "AlexCuiDev",
+      "name": "AlexCUI",
+      "avatar_url": "https://avatars.githubusercontent.com/u/284886688?v=4",
+      "profile": "https://alexcuidev.github.io/",
+      "contributions": [
+        "bug"
+      ]
     }
   ],
   "commitType": "docs",
