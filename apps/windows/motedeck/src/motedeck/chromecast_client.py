@@ -57,6 +57,19 @@ def message(reason):
     return _MESSAGES.get(reason, "Chromecast 按键接收未就绪或已中断，请重新启动服务。")
 
 
+# 迟到时可以安全丢弃的语音事件：PCM 和诊断探针。host_start/host_stop/
+# state/control 等控制事件丢了会让桌面端漏掉松手、快捷键一直按着，
+# 接收端也会卡在 blocked，所以迟到也必须照常交付。
+_DROPPABLE_STALE_VOICE_EVENTS = frozenset({"audio", "probe"})
+
+
+def stale_voice_event(event, now):
+    """Return (stale, drop) for one received voice event."""
+    age = now - event["time"]
+    stale = not -.1 <= age <= 1
+    return stale, stale and event["event"] in _DROPPABLE_STALE_VOICE_EVENTS
+
+
 class Client:
     def __init__(self, entity, *, mode, on_edge, on_lost=None, on_voice=None, on_reopen=None,
                  trace_enabled=None, winuhid_generation=None):
@@ -331,14 +344,17 @@ class Client:
                                 "capture_length_match",
                             )))
                     elif event["type"] == "voice":
-                        age = time.monotonic() - event["time"]
-                        if not -.1 <= age <= 1:
-                            # 高负载时语音事件会排队，晚到的 PCM/状态事件丢掉即可，
-                            # 不能因为一条迟到事件把整个接收服务停掉。
+                        now = time.monotonic()
+                        stale, drop = stale_voice_event(event, now)
+                        if stale:
+                            # 高负载时语音事件会排队；迟到不该把整个接收服务停掉，
+                            # 但只有 PCM/探针可以丢，控制事件仍要交付。
                             logging.getLogger("motedeck").warning(
-                                "Chromecast dropped stale voice event: event=%s age_ms=%s",
-                                event["event"], int(age * 1000))
-                            continue
+                                "Chromecast %s stale voice event: event=%s age_ms=%s",
+                                "dropped" if drop else "delivered", event["event"],
+                                int((now - event["time"]) * 1000))
+                            if drop:
+                                continue
                         if event["event"] == "probe":
                             logging.getLogger("motedeck").info("Chromecast voice receive %s", event["data"])
                         if event["event"] == "lifecycle":
