@@ -392,6 +392,9 @@ class ChromecastVoiceMixin:
             return self._release_pending_button_inputs()
 
     def _route_chromecast_edge(self, edge) -> None:
+        # 记录实际收到的键，便于区分“键根本没到 Windows”和“到了但原生功能
+        # 也在执行”这两种情况（Issue #108）。
+        self._logger.info("chromecast button: %s %s", edge.button, edge.action)
         if edge.action == "cancel":
             self._cancel_input_gestures_for_buttons(
                 {edge.button},

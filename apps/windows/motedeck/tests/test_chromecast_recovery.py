@@ -22,7 +22,9 @@ class RecoveryPolicyTests(unittest.TestCase):
         for reason in ("hid_host_detached", "hid_callback_failed", "hid_queue_overflow",
                        "hid_capture_failed", "hid_source_unconfirmed", "capture_lost",
                        "capture_failed", "radio_ambiguous", "device_not_found",
-                       "device_open_failed"):
+                       "device_open_failed", "hid_tap_process_gone",
+                       "hid_tap_service_unavailable", "hid_tap_transport_failed",
+                       "hid_tap_timeout"):
             with self.subTest(reason=reason):
                 self.assertIn(reason, chromecast_hid_worker.RECOVERABLE_REASONS)
                 self.assertIn(reason, DIAGNOSTIC_REASONS)
@@ -30,7 +32,8 @@ class RecoveryPolicyTests(unittest.TestCase):
     def test_unrecoverable_reasons_still_stop_the_receiver(self):
         for reason in ("hid_symbol_unavailable", "hid_symbol_no_public_pdb", "hid_gatt_unavailable",
                        "source_unconfirmed", "permission_required", "unsupported_layout",
-                       "peer_lost", "invalid_message"):
+                       "peer_lost", "invalid_message", "hid_tap_access_denied",
+                       "hid_tap_failed"):
             with self.subTest(reason=reason):
                 self.assertNotIn(reason, chromecast_hid_worker.RECOVERABLE_REASONS)
                 self.assertIn(reason, DIAGNOSTIC_REASONS)
@@ -50,7 +53,10 @@ class ReasonReportingTests(unittest.TestCase):
                                reason="hid_host_detached", **empty_stop_details())
 
     def test_tap_reasons_have_user_messages(self):
-        for reason in ("hid_host_detached", "hid_callback_failed", "hid_queue_overflow"):
+        for reason in ("hid_host_detached", "hid_callback_failed", "hid_queue_overflow",
+                       "hid_tap_failed", "hid_tap_access_denied", "hid_tap_process_gone",
+                       "hid_tap_service_unavailable", "hid_tap_transport_failed",
+                       "hid_tap_timeout"):
             with self.subTest(reason=reason):
                 self.assertNotIn("未就绪", message(reason))
 
@@ -153,13 +159,33 @@ class HidSourceFallbackTests(unittest.IsolatedAsyncioTestCase):
                     await source.start()
         self.assertEqual(str(raised.exception), "hid_gatt_unavailable")
 
-    async def test_other_tap_failures_propagate(self):
+    async def test_other_tap_failures_keep_real_reason(self):
         source = chromecast_hid_source.HidSource(ENTITY, device=object())
         with mock.patch.object(chromecast_hid_source.HidTap, "start",
                                side_effect=TapError("hid_source_unconfirmed")):
-            with self.assertRaises(TapError):
+            with self.assertRaises(PipeError) as raised:
                 await source.start()
+        self.assertEqual(str(raised.exception), "hid_source_unconfirmed")
         self.assertFalse(source.fallback)
+
+    async def test_frida_permission_failure_is_not_collapsed(self):
+        class PermissionDeniedError(RuntimeError):
+            pass
+
+        source = chromecast_hid_source.HidSource(ENTITY, device=object())
+        with mock.patch.object(chromecast_hid_source.HidTap, "start",
+                               side_effect=PermissionDeniedError("denied")):
+            with self.assertRaises(PipeError) as raised:
+                await source.start()
+        self.assertEqual(str(raised.exception), "hid_tap_access_denied")
+
+    async def test_unknown_tap_failure_is_still_reported(self):
+        source = chromecast_hid_source.HidSource(ENTITY, device=object())
+        with mock.patch.object(chromecast_hid_source.HidTap, "start",
+                               side_effect=RuntimeError("boom")):
+            with self.assertRaises(PipeError) as raised:
+                await source.start()
+        self.assertEqual(str(raised.exception), "hid_tap_failed")
 
 
 class DeviceCleanupToleranceTests(unittest.IsolatedAsyncioTestCase):

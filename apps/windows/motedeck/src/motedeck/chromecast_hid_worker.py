@@ -21,6 +21,8 @@ RECOVERABLE_REASONS = frozenset({
     "hid_host_detached", "hid_callback_failed", "hid_queue_overflow",
     "hid_capture_failed", "hid_source_unconfirmed", "capture_lost",
     "capture_failed", "radio_ambiguous", "device_not_found", "device_open_failed",
+    "hid_tap_process_gone", "hid_tap_service_unavailable",
+    "hid_tap_transport_failed", "hid_tap_timeout",
 })
 _RETRY_DELAYS = (1.0, 2.0, 5.0, 10.0)
 # 语音发现失败且不是布线/能力问题时，整栈重建后重新尝试的次数上限。
@@ -188,8 +190,7 @@ async def receive(identity, parent, pipe):
                             await tap_start
                         except Exception as error:
                             code = str(error)
-                            raise PipeError(code if code in {"hid_source_unconfirmed", "hid_symbol_unavailable",
-                                                             "hid_symbol_no_public_pdb", "hid_gatt_unavailable"}
+                            raise PipeError(code if code in DIAGNOSTIC_REASONS
                                             else "hid_capture_failed") from None
                         tap_start = None
                         deadline = time.monotonic() + 5

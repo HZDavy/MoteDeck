@@ -32,7 +32,9 @@ _REASONS = frozenset({"source_unconfirmed", "unsupported_layout", "radio_ambiguo
     "peer_lost", "stopped", "connection_changed", "input_payload_unavailable",
     "hid_source_unconfirmed", "hid_symbol_unavailable", "hid_capture_failed",
     "hid_symbol_no_public_pdb", "hid_gatt_unavailable",
-    "hid_host_detached", "hid_callback_failed", "hid_queue_overflow", "invalid_message"})
+    "hid_host_detached", "hid_callback_failed", "hid_queue_overflow", "invalid_message",
+    "hid_tap_failed", "hid_tap_access_denied", "hid_tap_process_gone",
+    "hid_tap_service_unavailable", "hid_tap_transport_failed", "hid_tap_timeout"})
 DIAGNOSTIC_REASONS = _REASONS | STOP_REASONS | frozenset({"cleanup_unconfirmed", "cleanup_failed"})
 DIAGNOSTIC_STAGES = frozenset({"start", "selection", "logging", "device_open", "source_probe",
     "capture", "receive", "voice_open", "voice_tick", "voice_stop", "voice_close", "capture_stop", "device_close"})
