@@ -246,6 +246,7 @@ MoteDeck 由 Mote（远程、轻巧）和 Deck（控制面板）组成。
       <td align="center" valign="top" width="12.5%"><a href="https://github.com/qingahan"><img src="https://avatars.githubusercontent.com/u/115361995?v=4&size=80" width="80px" height="80px" alt="qingahan"/><br /><sub><b>qingahan</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3Aqingahan" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="12.5%"><a href="https://github.com/yi0147"><img src="https://avatars.githubusercontent.com/u/66758756?v=4&size=80" width="80px" height="80px" alt="chrome"/><br /><sub><b>chrome</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3Ayi0147" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="12.5%"><a href="https://github.com/bihailantian655"><img src="https://avatars.githubusercontent.com/u/35267721?v=4&size=80" width="80px" height="80px" alt="bihailantian655"/><br /><sub><b>bihailantian655</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3Abihailantian655" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="12.5%"><a href="https://github.com/wune5"><img src="https://avatars.githubusercontent.com/u/7643914?v=4&size=80" width="80px" height="80px" alt="龙五"/><br /><sub><b>龙五</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3Awune5" title="Bug reports">🐛</a></td>
     </tr>
   </tbody>
   <tfoot>
