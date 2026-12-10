@@ -175,16 +175,33 @@ class HidSourceFallbackTests(unittest.IsolatedAsyncioTestCase):
         source = chromecast_hid_source.HidSource(ENTITY, device=object())
         with mock.patch.object(chromecast_hid_source.HidTap, "start",
                                side_effect=PermissionDeniedError("denied")):
-            with self.assertRaises(PipeError) as raised:
-                await source.start()
+            with mock.patch.object(chromecast_hid_source.GattHidTap, "start",
+                                   new=mock.AsyncMock(side_effect=RuntimeError("cccd"))):
+                with self.assertRaises(PipeError) as raised:
+                    await source.start()
         self.assertEqual(str(raised.exception), "hid_tap_access_denied")
+
+    async def test_permission_failure_can_still_use_gatt(self):
+        class PermissionDeniedError(RuntimeError):
+            pass
+
+        source = chromecast_hid_source.HidSource(ENTITY, device=object())
+        with mock.patch.object(chromecast_hid_source.HidTap, "start",
+                               side_effect=PermissionDeniedError("denied")):
+            with mock.patch.object(chromecast_hid_source.GattHidTap, "start",
+                                   new=mock.AsyncMock()) as gatt_start:
+                await source.start()
+        self.assertTrue(source.fallback)
+        gatt_start.assert_awaited_once()
 
     async def test_unknown_tap_failure_is_still_reported(self):
         source = chromecast_hid_source.HidSource(ENTITY, device=object())
         with mock.patch.object(chromecast_hid_source.HidTap, "start",
                                side_effect=RuntimeError("boom")):
-            with self.assertRaises(PipeError) as raised:
-                await source.start()
+            with mock.patch.object(chromecast_hid_source.GattHidTap, "start",
+                                   new=mock.AsyncMock(side_effect=RuntimeError("cccd"))):
+                with self.assertRaises(PipeError) as raised:
+                    await source.start()
         self.assertEqual(str(raised.exception), "hid_tap_failed")
 
 
