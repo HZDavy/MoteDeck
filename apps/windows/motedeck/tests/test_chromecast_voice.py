@@ -1,7 +1,13 @@
 """谷歌遥控器 ATVV v1.0 CAPS 回包的能力判定。"""
+import asyncio
+import sys
 import unittest
+from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
 
-from motedeck.chromecast_voice import supported_capabilities
+from motedeck.chromecast_device_windows import SelectedDevice
+from motedeck.chromecast_voice import Recording, supported_capabilities
+from motedeck.chromecast_voice_receiver import VoiceReceiver
 
 
 class SupportedCapabilitiesTests(unittest.TestCase):
@@ -22,6 +28,63 @@ class SupportedCapabilitiesTests(unittest.TestCase):
         ):
             with self.subTest(payload=payload.hex()):
                 self.assertFalse(supported_capabilities(payload))
+
+
+class StreamNumberTests(unittest.TestCase):
+    # 18D1:9450 REV 011B 的流编号每按一次加 1，会超过 128。
+
+    def test_hold_stream_above_128_is_accepted(self):
+        for stream in (129, 200, 255):
+            with self.subTest(stream=stream):
+                recording = Recording()
+                recording.control(bytes((4, 3, 2, stream)), 1.0)
+                self.assertEqual("accepted_start", recording.control_result)
+                self.assertEqual((stream, 3), recording.stream)
+
+    def test_hold_stream_zero_is_still_rejected(self):
+        recording = Recording()
+        recording.control(bytes((4, 3, 2, 0)), 1.0)
+        self.assertEqual("unsupported_voice_stream", recording.control_result)
+
+    def test_tap_is_tracked_for_a_stream_above_128(self):
+        receiver = SimpleNamespace(tap_started=None, gate=SimpleNamespace(state="idle"))
+        VoiceReceiver._track_tap(receiver, bytes((4, 3, 2, 200)), 1.0)
+        self.assertIsNotNone(receiver.tap_started)
+
+
+class StreamCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_close_and_extend_are_written_for_a_stream_above_128(self):
+        connected = object()
+        written = []
+
+        class Writer:
+            def write_bytes(self, data):
+                self.data = data
+
+            def detach_buffer(self):
+                return self.data
+
+            def close(self):
+                pass
+
+        async def write(buffer, option):
+            written.append(buffer)
+            return SimpleNamespace(status=0)
+
+        bluetooth = ModuleType("winrt.windows.devices.bluetooth")
+        bluetooth.BluetoothConnectionStatus = SimpleNamespace(CONNECTED=connected)
+        streams = ModuleType("winrt.windows.storage.streams")
+        streams.DataWriter = Writer
+        device = SimpleNamespace(
+            changed=asyncio.Event(),
+            voice_device=SimpleNamespace(connection_status=connected),
+            voice_tx=SimpleNamespace(write_value_with_result_and_option_async=write),
+            voice_write_option=None,
+        )
+        with patch.dict(sys.modules, {bluetooth.__name__: bluetooth, streams.__name__: streams}):
+            await SelectedDevice.write_voice(device, bytes((13, 200)))
+            await SelectedDevice.write_voice(device, bytes((14, 255)))
+        self.assertEqual([bytes((13, 200)), bytes((14, 255))], written)
 
 
 if __name__ == "__main__":
