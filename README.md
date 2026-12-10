@@ -232,6 +232,9 @@ MoteDeck 由 Mote（远程、轻巧）和 Deck（控制面板）组成。
       <td align="center" valign="top" width="12.5%"><a href="https://github.com/360686531"><img src="https://avatars.githubusercontent.com/u/43776335?v=4&size=80" width="80px" height="80px" alt="bytewrench"/><br /><sub><b>bytewrench</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3A360686531" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="12.5%"><a href="https://github.com/ratup-top"><img src="https://avatars.githubusercontent.com/u/6466879?v=4&size=80" width="80px" height="80px" alt="Aaron Huang"/><br /><sub><b>Aaron Huang</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3Aratup-top" title="Bug reports">🐛</a></td>
     </tr>
+    <tr>
+      <td align="center" valign="top" width="12.5%"><a href="https://github.com/hszy23"><img src="https://avatars.githubusercontent.com/u/362530892?v=4&size=80" width="80px" height="80px" alt="hszy23"/><br /><sub><b>hszy23</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3Ahszy23" title="Bug reports">🐛</a></td>
+    </tr>
   </tbody>
   <tfoot>
     <tr>
