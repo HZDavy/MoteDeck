@@ -239,6 +239,7 @@ MoteDeck 由 Mote（远程、轻巧）和 Deck（控制面板）组成。
       <td align="center" valign="top" width="12.5%"><a href="https://github.com/v091154213-crypto"><img src="https://avatars.githubusercontent.com/u/228215500?v=4&size=80" width="80px" height="80px" alt="v091154213-crypto"/><br /><sub><b>v091154213-crypto</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3Av091154213-crypto" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="12.5%"><a href="https://github.com/tcyldw-bot"><img src="https://avatars.githubusercontent.com/u/352014780?v=4&size=80" width="80px" height="80px" alt="tcyldw-bot"/><br /><sub><b>tcyldw-bot</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3Atcyldw-bot" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="12.5%"><a href="https://github.com/yannicpan"><img src="https://avatars.githubusercontent.com/u/56973176?v=4&size=80" width="80px" height="80px" alt="yannicpan"/><br /><sub><b>yannicpan</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3Ayannicpan" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="12.5%"><a href="https://github.com/D3530L"><img src="https://avatars.githubusercontent.com/u/114880358?v=4&size=80" width="80px" height="80px" alt="D3530L"/><br /><sub><b>D3530L</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3AD3530L" title="Bug reports">🐛</a></td>
     </tr>
   </tbody>
   <tfoot>
