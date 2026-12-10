@@ -1,7 +1,7 @@
-"""谷歌遥控器 ATVV v1.0 CAPS 回包的能力判定。"""
+"""谷歌遥控器 ATVV v1.0 CAPS 回包与流编号的判定。"""
 import unittest
 
-from motedeck.chromecast_voice import supported_capabilities
+from motedeck.chromecast_voice import Recording, supported_capabilities
 
 
 class SupportedCapabilitiesTests(unittest.TestCase):
@@ -22,6 +22,24 @@ class SupportedCapabilitiesTests(unittest.TestCase):
         ):
             with self.subTest(payload=payload.hex()):
                 self.assertFalse(supported_capabilities(payload))
+
+
+class StreamNumberTests(unittest.TestCase):
+    def test_physical_stream_numbers_above_128_are_accepted(self):
+        # 部分固件的流号是 8 位计数器，越过 128 后仍然合法。
+        for stream in (1, 128, 129, 180, 255):
+            with self.subTest(stream=stream):
+                gate = Recording("hold", 120)
+                gate.control(bytes((0x04, 3, 2, stream)), 1.0)
+                self.assertEqual(gate.control_result, "accepted_start")
+                self.assertEqual(gate.stream, (stream, 3))
+
+    def test_high_stream_is_closed_with_the_same_byte(self):
+        gate = Recording("hold", 120)
+        gate.control(bytes((0x04, 3, 2, 200)), 1.0)
+        effects = gate.finish(1.2, "released")
+        self.assertIn(bytes((0x0d, 200)),
+                      [effect.value for effect in effects if effect.kind == "device"])
 
 
 if __name__ == "__main__":

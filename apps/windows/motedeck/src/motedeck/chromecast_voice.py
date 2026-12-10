@@ -192,9 +192,10 @@ class Recording:
             return self.finish(now, "invalid_control")
         opcode = payload[0]
         if opcode == 0x04:  # AUDIO_START: reason, codec, stream.
+            # 部分固件的流号是从 1 开始、每按一次 +1 的 8 位计数器，越过 128
+            # 后仍合法；下发关麦/延长也用同一个单字节编号。
             if len(payload) != 4 or payload[2] != 2 or not (
-                    (payload[1] == 3 and 1 <= payload[3] <= 128)
-                    or (payload[1] == 0 and payload[3] == 0)):
+                    payload[1] == 3 or (payload[1] == 0 and payload[3] == 0)):
                 self.control_result = "unsupported_voice_stream"
                 return self.finish(now, "unsupported_voice_stream")
             self.control_result = "accepted_start"

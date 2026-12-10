@@ -225,8 +225,7 @@ class VoiceReceiver:
         if self.detect_only:
             decision = "detect_ignored"
             if kind == "control" and not self.stopping:
-                if value == b"\x08" or (len(value) == 4 and value[:3] == b"\x04\x03\x02"
-                                        and 1 <= value[3] <= 128):
+                if value == b"\x08" or (len(value) == 4 and value[:3] == b"\x04\x03\x02"):
                     if not self.mic_down:
                         self.emit("mic", 0, "pressed", now)
                     self.mic_down = True
@@ -276,8 +275,7 @@ class VoiceReceiver:
         """
         if not value:
             return
-        if value == b"\x08" or (len(value) == 4 and value[:3] == b"\x04\x03\x02"
-                                and 1 <= value[3] <= 128):
+        if value == b"\x08" or (len(value) == 4 and value[:3] == b"\x04\x03\x02"):
             if self.tap_started is None:
                 self.tap_started = (now, self.gate.state in ("stopping", "blocked"))
             return
