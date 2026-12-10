@@ -127,6 +127,8 @@ async def receive(identity, parent, pipe):
         voice_recoveries = 0
         voice_next_try = 0.0
         voice_wake = False
+        # 语音对象会随自愈重连重建，attempt 编号要跨重建延续（见 VoiceReceiver）。
+        voice_attempt = 0
         while True:
             tries += 1
             device = tap = receiver = voice = voice_open = initialize = tap_start = None
@@ -242,7 +244,7 @@ async def receive(identity, parent, pipe):
                         voice = VoiceReceiver(device, lambda kind, attempt, data, stamp:
                             pipe.write(events.encode("voice", event=kind, attempt=attempt, data=data, time=stamp)),
                             detect_only=start["mode"] == "detect", observation=observation,
-                            direct_notifications=True)
+                            direct_notifications=True, first_attempt=voice_attempt)
                         voice_open = asyncio.create_task(voice.open())
                     if voice is not None:
                         for attribute, value, stamp in device.poll_voice():
@@ -274,6 +276,7 @@ async def receive(identity, parent, pipe):
                                     device.poll_voice()
                                 except Exception:
                                     pass
+                                voice_attempt = max(voice_attempt, voice.gate.attempt)
                                 voice = voice_open = None
                                 voice_next_try = time.monotonic() + VOICE_RETRY_INTERVAL_SECONDS
                     observation.flush()
@@ -283,6 +286,8 @@ async def receive(identity, parent, pipe):
                 candidate = str(error) if str(error) in DIAGNOSTIC_REASONS else "capture_failed"
                 if candidate not in RECOVERABLE_REASONS or events.closed or commands.closed:
                     raise
+                if voice is not None:
+                    voice_attempt = max(voice_attempt, voice.gate.attempt)
                 await release((device, tap, receiver, voice, voice_open, initialize, tap_start))
                 device = tap = receiver = voice = voice_open = initialize = tap_start = None
                 voice_next_try = 0.0

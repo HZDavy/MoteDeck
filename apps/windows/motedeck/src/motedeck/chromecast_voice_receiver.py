@@ -22,12 +22,18 @@ _DETERMINISTIC_VOICE_FAILURES = frozenset({"unsupported_voice_capabilities"})
 
 
 class VoiceReceiver:
-    def __init__(self, device, send, *, detect_only=False, observation=None, direct_notifications=False):
+    def __init__(self, device, send, *, detect_only=False, observation=None, direct_notifications=False,
+                 first_attempt=0):
+        if type(first_attempt) is not int or first_attempt < 0:
+            raise ValueError("invalid_voice_attempt")
         self.device, self.send = device, send
         self.observation = observation
         settings = config.load_config(config.config_path())
         self.gate = Recording(settings.get("remote_recording_mode", "hold"),
                               settings.get("remote_recording_limit_seconds", 120))
+        # 桌面端 VoiceHost 只接受递增的 attempt；接收进程自愈重建本对象时
+        # 必须从上一轮的 attempt 接着编号，否则新会话全部被当成旧消息丢弃。
+        self.gate.attempt = first_attempt
         self.queue = deque()
         self.pending = None
         self.available = False

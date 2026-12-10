@@ -3,7 +3,7 @@ import unittest
 from unittest import mock
 
 from motedeck import chromecast_hid_source, chromecast_hid_tap_windows, chromecast_hid_worker
-from motedeck import chromecast_device_windows, remote_selection
+from motedeck import chromecast_device_windows, chromecast_voice_receiver, remote_selection
 from motedeck.chromecast_buttons import empty_stop_details
 from motedeck.chromecast_channel import Channel, DIAGNOSTIC_REASONS, SessionIdentity
 from motedeck.chromecast_client import message
@@ -203,6 +203,35 @@ class HidSourceFallbackTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(PipeError) as raised:
                     await source.start()
         self.assertEqual(str(raised.exception), "hid_tap_failed")
+
+
+class VoiceAttemptContinuityTests(unittest.TestCase):
+    """自愈重建语音对象后，attempt 必须接着上一轮递增，桌面端才会受理。"""
+
+    CONTROL = 0x2E
+    AUDIO_START = bytes((0x04, 0x03, 0x02, 0x01))
+
+    def _press(self, **kwargs):
+        sent = []
+        device = mock.Mock(voice_attributes={self.CONTROL: "control"})
+        with mock.patch.object(chromecast_voice_receiver.config, "config_path"), \
+                mock.patch.object(chromecast_voice_receiver.config, "load_config", return_value={}):
+            voice = chromecast_voice_receiver.VoiceReceiver(
+                device, lambda kind, attempt, data, stamp: sent.append((kind, attempt)), **kwargs)
+            voice.available = True
+            voice.notification(self.CONTROL, self.AUDIO_START, 0.0)
+        return [attempt for kind, attempt in sent if kind == "host_start"]
+
+    def test_rebuilt_receiver_continues_the_attempt_sequence(self):
+        self.assertEqual(self._press(first_attempt=3), [4])
+
+    def test_fresh_receiver_still_starts_at_one(self):
+        self.assertEqual(self._press(), [1])
+
+    def test_invalid_first_attempt_is_rejected(self):
+        for value in (-1, 1.0, True, None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self._press(first_attempt=value)
 
 
 class DeviceCleanupToleranceTests(unittest.IsolatedAsyncioTestCase):
