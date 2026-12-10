@@ -234,6 +234,7 @@ MoteDeck 由 Mote（远程、轻巧）和 Deck（控制面板）组成。
     </tr>
     <tr>
       <td align="center" valign="top" width="12.5%"><a href="https://github.com/hszy23"><img src="https://avatars.githubusercontent.com/u/362530892?v=4&size=80" width="80px" height="80px" alt="hszy23"/><br /><sub><b>hszy23</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3Ahszy23" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="12.5%"><a href="https://github.com/D3530L"><img src="https://avatars.githubusercontent.com/u/114880358?v=4&size=80" width="80px" height="80px" alt="D3530L"/><br /><sub><b>D3530L</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3AD3530L" title="Bug reports">🐛</a></td>
     </tr>
   </tbody>
   <tfoot>
