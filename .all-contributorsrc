@@ -296,51 +296,6 @@
       "contributions": [
         "bug"
       ]
-    },
-    {
-      "login": "qingahan",
-      "name": "qingahan",
-      "avatar_url": "https://avatars.githubusercontent.com/u/115361995?v=4",
-      "profile": "https://github.com/qingahan",
-      "contributions": [
-        "bug"
-      ]
-    },
-    {
-      "login": "bihailantian655",
-      "name": "bihailantian655",
-      "avatar_url": "https://avatars.githubusercontent.com/u/35267721?v=4",
-      "profile": "https://github.com/bihailantian655",
-      "contributions": [
-        "bug"
-      ]
-    },
-    {
-      "login": "wune5",
-      "name": "龙五",
-      "avatar_url": "https://avatars.githubusercontent.com/u/7643914?v=4",
-      "profile": "https://github.com/wune5",
-      "contributions": [
-        "bug"
-      ]
-    },
-    {
-      "login": "mjmjmjx-hash",
-      "name": "mjmjmjx-hash",
-      "avatar_url": "https://avatars.githubusercontent.com/u/334704623?v=4",
-      "profile": "https://github.com/mjmjmjx-hash",
-      "contributions": [
-        "bug"
-      ]
-    },
-    {
-      "login": "AlexCuiDev",
-      "name": "AlexCUI",
-      "avatar_url": "https://avatars.githubusercontent.com/u/284886688?v=4",
-      "profile": "https://alexcuidev.github.io/",
-      "contributions": [
-        "bug"
-      ]
     }
   ],
   "commitType": "docs",
