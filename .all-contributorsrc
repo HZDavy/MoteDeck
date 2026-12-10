@@ -332,6 +332,15 @@
       "contributions": [
         "bug"
       ]
+    },
+    {
+      "login": "wune5",
+      "name": "龙五",
+      "avatar_url": "https://avatars.githubusercontent.com/u/7643914?v=4",
+      "profile": "https://github.com/wune5",
+      "contributions": [
+        "bug"
+      ]
     }
   ],
   "commitType": "docs",
