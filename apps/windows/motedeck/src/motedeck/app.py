@@ -351,6 +351,9 @@ class RC003App(
         # Element navigation taps itself, so repeats re-run the action instead
         # of injecting a sustained key-down.
         self._button_tap_hold_actions: Dict[object, key_mapping.ButtonAction] = {}
+        # 目标键已被原生输入按住时，后续 repeat 直接交给 Windows 原生重复，
+        # 不再每次重试并打印 ERROR（Issue #108）。
+        self._button_hold_repeat_suppressed: set[object] = set()
         self._button_hold_release_pending: set[str] = set()
         self._button_input_release_retry_timer: Optional[object] = None
         self._button_input_release_retry_token: Optional[object] = None

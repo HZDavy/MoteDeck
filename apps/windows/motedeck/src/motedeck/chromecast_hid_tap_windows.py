@@ -38,10 +38,8 @@ _PDB_FAILURES = {}
 SYMBOL_REASONS = frozenset({"hid_symbol_unavailable", "hid_symbol_no_public_pdb"})
 _HID_SERVICE = "{00001812-0000-1000-8000-00805f9b34fb}"
 # A: eight-byte reports; B: two-byte Consumer usages from the same model family.
-_GOOGLE_HARDWARE = (
-    "dev_vid&0118d1_pid&9450_rev&0110",
-    "dev_vid&0218d1_pid&9450_rev&011b",
-)
+# G9N9N 一类第三方固件会以 18D1:9451 出现，HID 服务名仍沿用同一格式。
+_GOOGLE_HARDWARE = re.compile(r"dev_vid&[0-9a-f]{2}18d1_pid&945[01]_rev&[0-9a-f]{4}", re.I)
 _ADDRESS_SUFFIX = re.compile(r"_([0-9a-f]{12})$", re.I)
 _SYMBOL = "Microsoft::Bluetooth::Profiles::HidOverGatt::HogpGattAdapter::OnReportValueChanged"
 
@@ -63,7 +61,7 @@ def selected_host_and_address(entity: str) -> tuple[int, str]:
             for index in range(count):
                 name = winreg.EnumKey(root, index)
                 folded = name.casefold()
-                if not folded.startswith(_HID_SERVICE) or not any(hardware in folded for hardware in _GOOGLE_HARDWARE):
+                if not folded.startswith(_HID_SERVICE) or _GOOGLE_HARDWARE.search(folded) is None:
                     continue
                 address = _ADDRESS_SUFFIX.search(name)
                 if address is None:
@@ -313,6 +311,7 @@ _SCRIPT = r"""
 const expectedPath = __PATH__;
 const expectedAddress = __ADDRESS__;
 const consumerCodes = __CONSUMER_CODES__;
+const directCodes = __DIRECT_CODES__;
 const module = Process.findModuleByName("microsoft.bluetooth.profiles.hidovergatt.dll");
 if (module === null || module.path.toLowerCase().replace(/\\/g, "/") !== expectedPath)
   throw new Error("module_mismatch");
@@ -356,9 +355,13 @@ function report(buffer) {
     const bytes = new Uint8Array(bytesOut.readPointer().readByteArray(size));
     if (size === 2) {
       // GATT omits the 0x02 report ID added by the downstream Windows copy.
-      // Normalize only known Consumer usages from the selected adapter.
+      // Normalize known Consumer usages from the selected adapter.
       const usage = bytes[0] | (bytes[1] << 8);
-      const code = usage === 0 ? 0 : consumerCodes[usage];
+      let code = usage === 0 ? 0 : consumerCodes[usage];
+      // Third-party firmware also reports ordinary buttons as 2-byte direct
+      // codes [code, 0x00]; those do not overlap any Consumer usage.
+      if (code === undefined && bytes[1] === 0 && directCodes.indexOf(bytes[0]) >= 0)
+        code = bytes[0];
       if (code === undefined) return null;
       return new Uint8Array([code, 0, 0, 0, 0, 0, 0, 0]);
     }
@@ -417,7 +420,9 @@ class HidTap:
                  .replace("__CONSUMER_CODES__", json.dumps({
                      usage: remote_layout.CHROMECAST_REPORT_CODES[key]
                      for key, usage in remote_layout.CHROMECAST_CONSUMER_USAGES.items()
-                 })))
+                 }))
+                 .replace("__DIRECT_CODES__", json.dumps(
+                     sorted(set(remote_layout.CHROMECAST_REPORT_CODES.values())))))
         self.pid, self.address = pid, address
         try:
             self.session = frida.attach(pid)
@@ -482,7 +487,7 @@ def google_remote_present() -> bool:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Enum\BTHLEDevice") as root:
             for index in range(winreg.QueryInfoKey(root)[0]):
                 name = winreg.EnumKey(root, index).casefold()
-                if name.startswith(_HID_SERVICE) and any(hardware in name for hardware in _GOOGLE_HARDWARE):
+                if name.startswith(_HID_SERVICE) and _GOOGLE_HARDWARE.search(name) is not None:
                     return True
     except (OSError, ValueError):
         return False

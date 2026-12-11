@@ -339,10 +339,16 @@ async def receive(identity, parent, pipe):
 def main(args):
     pipe = None
     try:
-        if len(args) != 5 or not args[0].isdigit() or not args[1].isdigit():
+        if len(args) not in (5, 6) or not args[0].isdigit() or not args[1].isdigit():
             return 2
         pid, born = int(args[0]), int(args[1])
-        identity = SessionIdentity(*args[2:])
+        identity = SessionIdentity(*args[2:5])
+        host_generation = args[5] if len(args) == 6 else ""
+        if host_generation and (
+            len(host_generation) != 32
+            or any(char not in "0123456789abcdef" for char in host_generation)
+        ):
+            return 2
         if not hid_elevation_windows.query_process_elevated():
             return 2
         parent, current = inspect_peer(pid), inspect_peer(os.getpid())
@@ -354,6 +360,14 @@ def main(args):
         if pipe.peer_pid() != parent.pid:
             return 2
         verify_peer(inspect_peer(parent.pid), parent)
+        if host_generation:
+            try:
+                from . import winuhid_host_windows
+
+                # 本进程已提权，宿主作为子进程继承管理员令牌，不再弹 UAC。
+                winuhid_host_windows.spawn_from_elevated_worker(host_generation, parent)
+            except Exception:
+                pass  # 桌面端会在首次注入时回退到单独授权。
         from winrt.runtime import init_apartment, uninit_apartment, ApartmentType
         init_apartment(ApartmentType.MULTI_THREADED)
         try:

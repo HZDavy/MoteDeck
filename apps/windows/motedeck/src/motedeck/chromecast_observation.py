@@ -21,9 +21,10 @@ RESULTS = frozenset({"unknown_control", "invalid_control", "unsupported_voice_st
     "accepted_caps", "unsupported_caps", "unexpected_caps"})
 STAGES = frozenset({"run", "detect", "setup", "source_ready", "source_probe_scheduled",
     "hid_primary_start", "hid_primary_ready",
-    "hid_fallback_start", "hid_fallback_ready", "voice_open_begin",
+    "hid_fallback_start", "hid_fallback_ready", "hid_fallback_failed", "voice_open_begin",
     "voice_ready", "voice_unavailable", "stop", "voice_caps_request", "voice_caps_ready",
-    "voice_caps_write_failed", "voice_caps_timeout", "voice_caps_unsupported", "voice_caps_overflow"})
+    "voice_caps_write_failed", "voice_caps_timeout", "voice_caps_timeout_fallback",
+    "voice_caps_unsupported", "voice_caps_overflow"})
 MAX_COUNT = 2**31 - 1
 GATT_NUMBERS = frozenset({"status", "tx", "audio", "control", "tx_handle", "audio_handle",
                           "control_handle", "service_count", "characteristic_count", "mtu"})

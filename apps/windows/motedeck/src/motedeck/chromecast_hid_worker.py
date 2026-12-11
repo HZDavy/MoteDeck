@@ -20,9 +20,15 @@ from .chromecast_pipe_windows import PipeError, inspect_peer, verify_peer
 RECOVERABLE_REASONS = frozenset({
     "hid_host_detached", "hid_callback_failed", "hid_queue_overflow",
     "hid_capture_failed", "hid_source_unconfirmed", "capture_lost",
-    "capture_failed", "radio_ambiguous",
+    "capture_failed", "radio_ambiguous", "device_not_found", "device_open_failed",
+    "hid_tap_process_gone", "hid_tap_service_unavailable",
+    "hid_tap_transport_failed", "hid_tap_timeout",
 })
 _RETRY_DELAYS = (1.0, 2.0, 5.0, 10.0)
+# 语音发现失败且不是布线/能力问题时，整栈重建后重新尝试的次数上限。
+VOICE_RECOVERY_LIMIT = 2
+# 整栈重建额度用完后，保留按键链路，隔这么久单独重建语音对象再试。
+VOICE_RETRY_INTERVAL_SECONDS = 30.0
 
 
 def retry_delay(attempt):
@@ -118,6 +124,11 @@ async def receive(identity, parent, pipe):
             return 0
 
         tries = 0
+        voice_recoveries = 0
+        voice_next_try = 0.0
+        voice_wake = False
+        # 语音对象会随自愈重连重建，attempt 编号要跨重建延续（见 VoiceReceiver）。
+        voice_attempt = 0
         while True:
             tries += 1
             device = tap = receiver = voice = voice_open = initialize = tap_start = None
@@ -160,7 +171,7 @@ async def receive(identity, parent, pipe):
                     if initialize is not None:
                         if not initialize.done():
                             if now > deadline:
-                                raise PipeError("source_unconfirmed")
+                                raise PipeError("device_open_failed")
                             await asyncio.sleep(.02)
                             continue
                         await initialize
@@ -181,8 +192,7 @@ async def receive(identity, parent, pipe):
                             await tap_start
                         except Exception as error:
                             code = str(error)
-                            raise PipeError(code if code in {"hid_source_unconfirmed", "hid_symbol_unavailable",
-                                                             "hid_symbol_no_public_pdb", "hid_gatt_unavailable"}
+                            raise PipeError(code if code in DIAGNOSTIC_REASONS
                                             else "hid_capture_failed") from None
                         tap_start = None
                         deadline = time.monotonic() + 5
@@ -219,17 +229,22 @@ async def receive(identity, parent, pipe):
                             raise PipeError("capture_lost")
                         for edge in receiver.feed(value, stamp):
                             pipe.write(events.encode_edge(edge))
+                            if voice_enabled and (voice is None or not voice.available):
+                                # 按键到了说明遥控器刚被唤醒，别等定时器，立刻重试语音。
+                                voice_wake = True
                         if receiver.stopped:
                             diagnostic("failed", receiver.reason, receiver.stop_details)
                             raise PipeError(receiver.reason)
                     if not announced and now > deadline:
                         raise PipeError("hid_capture_failed")
-                    if announced and voice_enabled and voice is None:
+                    if (announced and voice_enabled and voice is None
+                            and (now >= voice_next_try or voice_wake)):
+                        voice_wake = False
                         from .chromecast_voice_receiver import VoiceReceiver
                         voice = VoiceReceiver(device, lambda kind, attempt, data, stamp:
                             pipe.write(events.encode("voice", event=kind, attempt=attempt, data=data, time=stamp)),
                             detect_only=start["mode"] == "detect", observation=observation,
-                            direct_notifications=True)
+                            direct_notifications=True, first_attempt=voice_attempt)
                         voice_open = asyncio.create_task(voice.open())
                     if voice is not None:
                         for attribute, value, stamp in device.poll_voice():
@@ -237,6 +252,33 @@ async def receive(identity, parent, pipe):
                         if voice_open.done():
                             await voice_open
                             await voice.tick()
+                            if voice.available:
+                                voice_recoveries = 0
+                            elif (not voice.stopping
+                                  and not voice.deterministic_failure
+                                  and voice_recoveries < VOICE_RECOVERY_LIMIT):
+                                # 开机时蓝牙栈可能还没就绪，拿到的设备对象是半连接
+                                # 状态；重试再久也连不上，换一套接收栈重来一次。
+                                voice_recoveries += 1
+                                raise PipeError("capture_failed")
+                            elif not voice.stopping and not voice.deterministic_failure:
+                                # 整栈重建额度用完也不把语音钉死：遥控器可能还在
+                                # 休眠。保留按键链路，只换掉语音对象，等它醒来再试。
+                                try:
+                                    await voice.close()
+                                except Exception:
+                                    pass
+                                try:
+                                    await device.reset_voice()
+                                except Exception:
+                                    pass
+                                try:
+                                    device.poll_voice()
+                                except Exception:
+                                    pass
+                                voice_attempt = max(voice_attempt, voice.gate.attempt)
+                                voice = voice_open = None
+                                voice_next_try = time.monotonic() + VOICE_RETRY_INTERVAL_SECONDS
                     observation.flush()
                     await asyncio.sleep(.05)
                 break
@@ -244,8 +286,12 @@ async def receive(identity, parent, pipe):
                 candidate = str(error) if str(error) in DIAGNOSTIC_REASONS else "capture_failed"
                 if candidate not in RECOVERABLE_REASONS or events.closed or commands.closed:
                     raise
+                if voice is not None:
+                    voice_attempt = max(voice_attempt, voice.gate.attempt)
                 await release((device, tap, receiver, voice, voice_open, initialize, tap_start))
                 device = tap = receiver = voice = voice_open = initialize = tap_start = None
+                voice_next_try = 0.0
+                voice_wake = False
                 reason = candidate
                 # 退避等待期间继续处理停止命令与心跳，避免父进程被误判丢失。
                 wait_until = time.monotonic() + retry_delay(tries)

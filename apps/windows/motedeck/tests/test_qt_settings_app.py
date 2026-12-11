@@ -411,7 +411,10 @@ class ButtonMappingModelTests(unittest.TestCase):
         )
         self.assertEqual(
             model.to_secondary_display_map()["power"],
-            {"double_click": "", "long_press": ""},
+            {
+                "double_click": settings_ui.SECONDARY_UNCONFIGURED_DISPLAY,
+                "long_press": settings_ui.SECONDARY_UNCONFIGURED_DISPLAY,
+            },
         )
 
     def test_load_display_map_updates_rows_without_resetting_or_losing_selection(self):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 import asyncio
 import hashlib
+import logging
 import queue
 import re
 import threading
@@ -12,9 +13,14 @@ from . import raw_input_windows, remote_selection
 from .chromecast_pipe_windows import PipeError
 from .chromecast_voice import GET_CAPABILITIES
 
+_LOGGER = logging.getLogger("motedeck")
+_EXPECTED_NAMES = frozenset({"chromecast remote", "google tv remote"})
+
 # Observed model/revision contract, NOT a default for arbitrary Chromecast
 # firmware. Both PnP identity and the live nonce proof must succeed each run.
 _VERIFIED_INPUT_HANDLES = {(0x18D1, 0x9450, 0x0110): 0x29}
+# G9N9N 等第三方固件会以 18D1:9451 枚举，按键仍走同一套 HID 接收链路。
+_GOOGLE_PNP_IDS = {(0x18D1, 0x9450), (0x18D1, 0x9451)}
 # The same verified firmware exposes declaration handles through WinRT, while
 # ATT notifications carry VALUE handles. These are not interchangeable. Never
 # guess "+1" for an unknown layout; open() has already enforced the PnP revision.
@@ -25,7 +31,7 @@ _PNP = re.compile(r"(?:dev_vid&[0-9a-f]{2}|vid_)([0-9a-f]{4})(?:_pid&|&pid_)([0-
 
 def supported_path(path):
     match = _PNP.search(path)
-    return bool(match and tuple(int(part, 16) for part in match.groups()[:2]) == (0x18D1, 0x9450))
+    return bool(match and tuple(int(part, 16) for part in match.groups()[:2]) in _GOOGLE_PNP_IDS)
 
 
 def input_handle(entity, *, enumerate_paths=None, resolve=None):
@@ -51,6 +57,54 @@ def input_handle(entity, *, enumerate_paths=None, resolve=None):
     return _VERIFIED_INPUT_HANDLES[matches.pop()]
 
 
+def _matching_records(infos, entity):
+    """Collect every AEP of the selected ContainerId.
+
+    Some drivers expose one physical remote as several AEP records; they all
+    hash to the same entity, so the record count must not be read as the
+    device count.
+    """
+    records = []
+    seen = set()
+    for info in infos:
+        try:
+            if remote_selection.candidate_key(info) != entity:
+                continue
+        except remote_selection.SelectionError:
+            continue
+        ident = str(info.id)
+        if ident not in seen:
+            seen.add(ident)
+            records.append((ident, info))
+    return records
+
+
+def _candidate_records(records):
+    """Prefer BLE records (voice GATT lives there) and drop other-named ones.
+
+    A derived record can carry an unrelated driver name; skip it instead of
+    rejecting the whole physical device, but still fail when every record has
+    a wrong non-empty name.
+    """
+    ble = [item for item in records if item[0].lower().startswith("bluetoothle#")]
+    return [(ident, info) for ident, info in (ble or records)
+            if (info.name or "").strip().casefold() in ("", *_EXPECTED_NAMES)]
+
+
+async def _open_first(records, open_device):
+    """Open candidates in order and keep the first device that really matches."""
+    for ident, info in records:
+        try:
+            device = await open_device(info.id)
+        except OSError:
+            device = None
+        if device is not None and device.device_id.strip().casefold() == ident.strip().casefold():
+            return ident, device
+        if device is not None:
+            device.close()
+    return None, None
+
+
 class SelectedDevice:
     def __init__(self, entity):
         self.entity = entity
@@ -58,6 +112,10 @@ class SelectedDevice:
         self.enumerated = threading.Event()
         self.ids = set()
         self.watcher = self.device = None
+        self.device_id = ""
+        # 语音单独持有一个 BluetoothLEDevice：开机时主设备对象可能是半连接状态，
+        # 语音失败后换掉它重试，不能因此打断 HID 抓包用的主对象。
+        self.voice_device = None
         self.tokens = []
         self.voice_service = self.voice_tx = None
         self.voice_attributes = {}
@@ -110,20 +168,24 @@ class SelectedDevice:
         self.radio = hashlib.sha256(b"RemoteMic radio v1\0" + next(iter(self.ids)).encode("utf-8")).hexdigest()
         selector = BluetoothLEDevice.get_device_selector_from_pairing_state(True)
         infos = await DeviceInformation.find_all_async_aqs_filter_and_additional_properties(selector, ["System.Devices.Aep.ContainerId"])
-        selected = []
-        for info in infos:
-            try:
-                if remote_selection.candidate_key(info) == self.entity:
-                    selected.append(info)
-            except remote_selection.SelectionError:
-                continue
-        if len(selected) != 1 or selected[0].name.strip().casefold() != "chromecast remote":
+        records = _matching_records(infos, self.entity)
+        if not records:
+            raise PipeError("device_not_found")
+        ble_count = sum(1 for ident, _ in records if ident.lower().startswith("bluetoothle#"))
+        # 日志只记条数，不记设备 id（里面含蓝牙地址）。
+        _LOGGER.info("Chromecast device records: matched=%d ble=%d", len(records), ble_count)
+        # 双模遥控器会被 Windows 同时枚举成经典蓝牙和 BLE 记录，部分驱动还会
+        # 把同一台设备的 BLE 拆成多条；身份已由 ContainerId 唯一确认，逐条尝试打开即可。
+        candidates = _candidate_records(records)
+        if not candidates:
             raise PipeError("source_unconfirmed")
         if require_input:
             self.attribute = await self._resolve_input()
-        self.device = await BluetoothLEDevice.from_id_async(selected[0].id)
-        if self.device is None or self.device.device_id != selected[0].id:
-            raise PipeError("source_unconfirmed")
+        ident, device = await _open_first(candidates, BluetoothLEDevice.from_id_async)
+        if device is None:
+            raise PipeError("device_open_failed")
+        self.device = device
+        self.device_id = ident
         if self.changed.is_set():
             raise PipeError("radio_ambiguous")
 
@@ -136,13 +198,25 @@ class SelectedDevice:
             service.close()
         return int(result.status) == 0, len(services)
 
+    async def _voice_ble_device(self):
+        """语音专用的设备对象；每次重置语音时一起丢弃，下一次重新取。"""
+        if self.voice_device is None:
+            from winrt.windows.devices.bluetooth import BluetoothLEDevice
+            if not self.device_id:
+                raise PipeError("source_unconfirmed")
+            self.voice_device = await BluetoothLEDevice.from_id_async(self.device_id)
+            if self.voice_device is None:
+                raise PipeError("source_unconfirmed")
+        return self.voice_device
+
     async def open_voice(self, *, direct=False, discovery_timeout=5):
         self.voice_evidence = dict(step="service", status=-1, tx=-1, audio=-1, control=-1,
             tx_handle=-1, audio_handle=-1, control_handle=-1, service_count=-1, characteristic_count=-1, mtu=-1)
         from winrt.windows.devices.bluetooth import BluetoothCacheMode
         from winrt.windows.devices.bluetooth.genericattributeprofile import GattCharacteristicProperties, GattWriteOption
         service_id = uuid.UUID("ab5e0001-5a21-4f05-bc7d-af01f617b664")
-        result = await asyncio.wait_for(self.device.get_gatt_services_for_uuid_with_cache_mode_async(
+        voice_device = await asyncio.wait_for(self._voice_ble_device(), discovery_timeout)
+        result = await asyncio.wait_for(voice_device.get_gatt_services_for_uuid_with_cache_mode_async(
             service_id, BluetoothCacheMode.UNCACHED), discovery_timeout)
         services = list(result.services)
         self.voice_evidence["status"] = int(result.status)
@@ -248,8 +322,8 @@ class SelectedDevice:
         connected = False
         try:
             from winrt.windows.devices.bluetooth import BluetoothConnectionStatus
-            connected = (self.device is not None
-                         and self.device.connection_status == BluetoothConnectionStatus.CONNECTED)
+            connected = (self.voice_device is not None
+                         and self.voice_device.connection_status == BluetoothConnectionStatus.CONNECTED)
         except Exception:
             connected = False
         for characteristic, token in tokens:
@@ -273,10 +347,11 @@ class SelectedDevice:
             raise PipeError("cleanup_failed")
 
     async def reset_voice(self):
-        """清掉一次失败的语音发现留下的服务与订阅，供退避重试用。
+        """清掉一次失败的语音发现留下的服务、订阅和设备对象，供退避重试用。
 
-        只重置语音这一路，不动设备/watcher：HID 采集（驱动钩子或 GATT 直连）
-        共用同一个设备对象，整体关闭设备会把按键链路一起打断。
+        只重置语音这一路，不动主设备对象/watcher：HID 采集（驱动钩子或 GATT
+        直连）共用主对象，整体关闭它会把按键链路一起打断。开机时拿到的蓝牙
+        设备对象可能是半连接状态，所以这里连语音专用对象一起换掉再试。
         """
 
         try:
@@ -291,15 +366,22 @@ class SelectedDevice:
                 service.close()
             except Exception:
                 pass
+        device, self.voice_device = self.voice_device, None
+        if device is not None:
+            try:
+                device.close()
+            except Exception:
+                pass
 
     async def write_voice(self, command):
         from winrt.windows.devices.bluetooth import BluetoothConnectionStatus
         from winrt.windows.storage.streams import DataWriter
         if (self.changed.is_set() or self.voice_tx is None
-                or self.device.connection_status != BluetoothConnectionStatus.CONNECTED
+                or self.voice_device is None
+                or self.voice_device.connection_status != BluetoothConnectionStatus.CONNECTED
                 or not isinstance(command, bytes)
                 or not (command == GET_CAPABILITIES or (len(command) == 2
-                    and command[0] in (12, 13, 14) and command[1] <= 128
+                    and command[0] in (12, 13, 14)
                     and (command[0] != 12 or command[1] == 0)))):
             raise PipeError("invalid_voice_command")
         writer = DataWriter()
@@ -322,6 +404,12 @@ class SelectedDevice:
             except Exception:
                 pass
             self.voice_service = None
+        if self.voice_device:
+            voice_device, self.voice_device = self.voice_device, None
+            try:
+                voice_device.close()
+            except Exception:
+                pass
         if self.watcher:
             watcher, self.watcher = self.watcher, None
             for name, token in self.tokens:

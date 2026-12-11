@@ -57,6 +57,7 @@ from . import winuhid_windows
 HOST_FLAG = "--inject-host"
 
 CONNECT_TIMEOUT_SECONDS = 30.0
+PENDING_CONNECT_TIMEOUT_SECONDS = 10.0
 IDLE_POLL_SECONDS = 0.01
 MAX_TOKENS_PER_REQUEST = 8
 REQUEST_TIMEOUT_SECONDS = 5.0
@@ -289,6 +290,87 @@ def _host_command(arguments: _HostArguments) -> list:
     return dev_session.mark_command(command)
 
 
+class _TokenElevation(ctypes.Structure):
+    _fields_ = [("TokenIsElevated", ctypes.c_uint32)]
+
+
+def _process_elevated(pid: int) -> bool:
+    """Whether an arbitrary process runs with an elevated token."""
+
+    if sys.platform != "win32" or not isinstance(pid, int) or not 0 < pid <= 0xFFFFFFFF:
+        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    kernel32.CloseHandle.restype = ctypes.c_int
+    advapi32.OpenProcessToken.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_void_p),
+    )
+    advapi32.OpenProcessToken.restype = ctypes.c_int
+    advapi32.GetTokenInformation.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
+    )
+    advapi32.GetTokenInformation.restype = ctypes.c_int
+    process = kernel32.OpenProcess(0x1000, False, pid)
+    if not process:
+        return False
+    token = ctypes.c_void_p()
+    try:
+        if not advapi32.OpenProcessToken(process, 0x0008, ctypes.byref(token)):
+            return False
+        elevation = _TokenElevation()
+        returned = ctypes.c_uint32(0)
+        if not advapi32.GetTokenInformation(
+            token,
+            20,
+            ctypes.byref(elevation),
+            ctypes.sizeof(elevation),
+            ctypes.byref(returned),
+        ):
+            return False
+        return bool(elevation.TokenIsElevated)
+    finally:
+        if token:
+            kernel32.CloseHandle(token)
+        kernel32.CloseHandle(process)
+
+
+def spawn_from_elevated_worker(generation: str, parent) -> int:
+    """Start the host from an already-elevated process, inheriting its rights.
+
+    Called by the Chromecast worker once the desktop service is running, so the
+    user only sees the service's single UAC prompt.
+    """
+
+    if sys.platform != "win32":
+        raise winuhid_windows.WinUHidUnavailableError(
+            "WinUHid 注入宿主只能在 Windows 上运行"
+        )
+    if not isinstance(generation, str) or not _GENERATION_PATTERN.fullmatch(generation):
+        raise winuhid_windows.WinUHidUnavailableError("WinUHid 注入宿主参数无效")
+    arguments = _HostArguments(
+        generation, parent.pid, parent.born, parent.sid, parent.session
+    )
+    command = [sys.executable, *_host_command(arguments)]
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    return int(process.pid)
+
+
 def _launch_host(arguments: _HostArguments) -> int:
     """Start the elevated host and return its pid."""
 
@@ -335,10 +417,37 @@ class WinUHidHost:
         self._lock = threading.RLock()
         self._pipe = None
         self._ready = False
+        self._pending = False
 
     @property
     def running(self) -> bool:
         return self._ready
+
+    def prepare_elevated(self) -> Optional[str]:
+        """Create the host pipe ahead of time for an already-elevated launcher."""
+
+        with self._lock:
+            if self._ready or self._pipe is not None or self._pending:
+                return None
+            generation = uuid.uuid4().hex
+            identity = pipe_windows.SessionIdentity("winuhid-host", generation, "")
+            self._pipe = pipe_windows.Pipe(identity, server=True)
+            self._pending = True
+            return generation
+
+    def cancel_pending(self) -> None:
+        """Drop a prepared pipe whose elevated host never arrived."""
+
+        with self._lock:
+            if self._ready:
+                return
+            pipe, self._pipe = self._pipe, None
+            self._pending = False
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except pipe_windows.PipeError:
+                    pass
 
     def _read_message(self, pipe, deadline: float) -> dict:
         while time.monotonic() < deadline:
@@ -356,6 +465,8 @@ class WinUHidHost:
             if self._ready:
                 return
             parent = pipe_windows.inspect_peer(os.getpid())
+            if self._pending and self._adopt_pending(parent):
+                return
             generation = uuid.uuid4().hex
             arguments = _HostArguments(
                 generation, parent.pid, parent.born, parent.sid, parent.session
@@ -397,9 +508,54 @@ class WinUHidHost:
             self._pipe = pipe
             self._ready = True
 
+    def _adopt_pending(self, parent) -> bool:
+        """Verify the host an elevated worker already started; False means fall back."""
+
+        pipe, self._pipe = self._pipe, None
+        self._pending = False
+        if pipe is None:
+            return False
+        try:
+            pipe.connect(
+                time.monotonic() + PENDING_CONNECT_TIMEOUT_SECONDS, threading.Event()
+            )
+            peer = pipe_windows.inspect_peer(int(pipe.peer_pid()))
+            # 管道名字对同用户进程可见，所以还要求连接方是同一可执行文件、
+            # 同一用户/会话，并且带着管理员令牌。
+            pipe_windows.verify_same_user_image(peer, parent)
+            if not _process_elevated(peer.pid):
+                raise pipe_windows.PipeError("peer_not_elevated")
+        except (pipe_windows.PipeError, OSError):
+            try:
+                pipe.close()
+            except pipe_windows.PipeError:
+                pass
+            return False
+        try:
+            hello = self._read_message(
+                pipe, time.monotonic() + CONNECT_TIMEOUT_SECONDS
+            )
+        except winuhid_windows.WinUHidUnavailableError:
+            try:
+                pipe.close()
+            except pipe_windows.PipeError:
+                pass
+            return False
+        if hello.get("event") != "ready":
+            reason = str(hello.get("reason") or "WinUHid 注入宿主没有就绪")
+            try:
+                pipe.close()
+            except pipe_windows.PipeError:
+                pass
+            raise winuhid_windows.WinUHidUnavailableError(reason)
+        self._pipe = pipe
+        self._ready = True
+        return True
+
     def _fail(self) -> None:
         pipe, self._pipe = self._pipe, None
         self._ready = False
+        self._pending = False
         if pipe is None:
             return
         try:
@@ -446,6 +602,7 @@ class WinUHidHost:
         with self._lock:
             pipe, self._pipe = self._pipe, None
             self._ready = False
+            self._pending = False
             if pipe is None:
                 return
             try:
@@ -470,6 +627,32 @@ def ensure_host() -> WinUHidHost:
         if _client is None:
             _client = WinUHidHost()
         return _client
+
+
+def prepare_elevated_host() -> Optional[str]:
+    """Prepare the host pipe before launching the elevated service.
+
+    Returns the generation to hand to the service worker, which then starts
+    the host as an elevated child.  Returns None when WinUHid is unavailable
+    or a host is already running.
+    """
+
+    if sys.platform != "win32" or not winuhid_windows.dll_available():
+        return None
+    from . import winuhid_driver_install
+
+    if winuhid_driver_install.driver_installed() is False:
+        return None
+    return ensure_host().prepare_elevated()
+
+
+def cancel_pending_host() -> None:
+    """Drop a prepared pipe if its host never attached."""
+
+    with _client_lock:
+        client = _client
+    if client is not None:
+        client.cancel_pending()
 
 
 def reset_host() -> None:

@@ -306,6 +306,59 @@ def validate_mapping(value: object, profile: str = device_catalog.RC003_ID,
     return result
 
 
+def empty_mapping(profile: str = device_catalog.RC003_ID) -> dict:
+    """A fresh app profile: inherit the whole global layout until edited."""
+    return validate_mapping({field: {} for field in MAPPING_FIELDS},
+                            profile, partial=True)
+
+
+def overlay_snapshot(bindings: dict, profile: str = device_catalog.RC003_ID,
+                     *, global_bindings: dict | None = None) -> dict:
+    """Store only what differs from the global layout.
+
+    An app profile is an overlay: an untouched key inherits the global action,
+    while an explicit ``disabled`` action is a real override and must survive.
+    """
+    # 调用方给的可能是带 physical_bindings / combo_bindings 的完整映射，
+    # 应用档案只保存自己拥有的三个字段。
+    value = validate_mapping(
+        {field: bindings.get(field, {}) for field in MAPPING_FIELDS},
+        profile,
+        partial=True,
+    )
+    current = _comparable_mapping(value, profile)
+    base = (_comparable_mapping(global_bindings, profile)
+            if isinstance(global_bindings, dict) else None)
+    allowed = remote_layout.button_order(profile)
+    disabled = {"kind": key_mapping.ActionKind.DISABLED.value, "keys": []}
+    result = {field: {} for field in MAPPING_FIELDS}
+
+    def effective(mapping: dict | None, field: str, button: str,
+                  trigger: str | None = None) -> dict:
+        if mapping is None:
+            return disabled
+        value = mapping[field].get(button)
+        if trigger is not None:
+            value = value.get(trigger) if isinstance(value, dict) else None
+        return value if isinstance(value, dict) else disabled
+
+    for button in allowed:
+        if current["bindings"].get(button, disabled) != effective(base, "bindings", button):
+            result["bindings"][button] = value["bindings"].get(button) or disabled
+        for trigger in ("double_click", "long_press"):
+            if (effective(current, "secondary_bindings", button, trigger)
+                    != effective(base, "secondary_bindings", button, trigger)):
+                raw = value["secondary_bindings"].get(button, {}).get(trigger)
+                result["secondary_bindings"].setdefault(button, {})[trigger] = raw or disabled
+        current_notes = current["display_notes"].get(button, {})
+        base_notes = base["display_notes"].get(button, {}) if base else {}
+        for trigger in ("single_click", "double_click", "long_press"):
+            note = current_notes.get(trigger, "")
+            if note and note != base_notes.get(trigger, ""):
+                result["display_notes"].setdefault(button, {})[trigger] = note
+    return validate_mapping(result, profile, partial=True)
+
+
 def snapshot(bindings: dict, profile: str = device_catalog.RC003_ID) -> dict:
     allowed = remote_layout.button_order(profile)
     value = {field: {button: copy.deepcopy(data) for button, data in bindings.get(field, {}).items()
@@ -383,8 +436,8 @@ def _comparable_mapping(mapping: dict, profile: str) -> dict:
         enabled = {}
         for trigger, raw in actions.items():
             action = key_mapping.ButtonAction.from_dict(raw)
-            if action.kind != key_mapping.ActionKind.DISABLED:
-                enabled[trigger] = action.to_dict()
+            # disabled 是用户明确清掉这条手势的覆盖，比较时不能丢。
+            enabled[trigger] = action.to_dict()
         if enabled:
             secondary[button] = enabled
     result["secondary_bindings"] = secondary

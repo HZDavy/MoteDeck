@@ -282,10 +282,12 @@ class Pipe:
                 raise PipeError("pipe_close_failed")
 
 
-def launch_worker(identity: SessionIdentity, parent: Peer):
+def launch_worker(identity: SessionIdentity, parent: Peer, winuhid_generation: str = ""):
     """Launch this exact distribution's fixed worker; never accept a path."""
     command = [] if getattr(sys, "frozen", False) else [str(Path(__file__).resolve().parents[1] / "launcher.py")]
     command += [WORKER_FLAG, str(parent.pid), str(parent.born), identity.entity, identity.generation, identity.token]
+    if winuhid_generation:
+        command.append(winuhid_generation)
     command = dev_session.mark_command(command)
     shell = C.WinDLL("shell32", use_last_error=True)
     _bind(shell, "ShellExecuteExW", W.BOOL, C.POINTER(ShellInfo))

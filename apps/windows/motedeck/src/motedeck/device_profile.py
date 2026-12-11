@@ -38,8 +38,9 @@ RC001_BLUETOOTH_NAMES = frozenset(
     }
 )
 
-# Google Chromecast Voice Remote advertises this exact name.
-CHROMECAST_BLUETOOTH_NAMES = frozenset({"chromecast remote"})
+# Google Chromecast Voice Remote advertises one of these names. 第三方固件的
+# G9N9N 会广播 "Google TV Remote"，硬件身份与官方款同族（18D1:9450 / 18D1:9451）。
+CHROMECAST_BLUETOOTH_NAMES = frozenset({"chromecast remote", "google tv remote"})
 
 HID_VENDOR_ID = 0x2717
 HID_PRODUCT_ID = 0x32B8

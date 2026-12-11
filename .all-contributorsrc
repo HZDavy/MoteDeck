@@ -188,6 +188,105 @@
       "contributions": [
         "bug"
       ]
+    },
+    {
+      "login": "AndydevCn",
+      "name": "Andy",
+      "avatar_url": "https://avatars.githubusercontent.com/u/65384708?v=4",
+      "profile": "https://github.com/AndydevCn",
+      "contributions": [
+        "ideas"
+      ]
+    },
+    {
+      "login": "huguochen",
+      "name": "hgc",
+      "avatar_url": "https://avatars.githubusercontent.com/u/30554404?v=4",
+      "profile": "https://github.com/huguochen",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "Atange2023",
+      "name": "Atange2023",
+      "avatar_url": "https://avatars.githubusercontent.com/u/132559702?v=4",
+      "profile": "https://github.com/Atange2023",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "360686531",
+      "name": "bytewrench",
+      "avatar_url": "https://avatars.githubusercontent.com/u/43776335?v=4",
+      "profile": "https://github.com/360686531",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "ratup-top",
+      "name": "Aaron Huang",
+      "avatar_url": "https://avatars.githubusercontent.com/u/6466879?v=4",
+      "profile": "https://github.com/ratup-top",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "hszy23",
+      "name": "hszy23",
+      "avatar_url": "https://avatars.githubusercontent.com/u/362530892?v=4",
+      "profile": "https://github.com/hszy23",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "wy3102820030802",
+      "name": "XIANYU",
+      "avatar_url": "https://avatars.githubusercontent.com/u/99575200?v=4",
+      "profile": "https://github.com/wy3102820030802",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "v091154213-crypto",
+      "name": "v091154213-crypto",
+      "avatar_url": "https://avatars.githubusercontent.com/u/228215500?v=4",
+      "profile": "https://github.com/v091154213-crypto",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "tcyldw-bot",
+      "name": "tcyldw-bot",
+      "avatar_url": "https://avatars.githubusercontent.com/u/352014780?v=4",
+      "profile": "https://github.com/tcyldw-bot",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "yannicpan",
+      "name": "yannicpan",
+      "avatar_url": "https://avatars.githubusercontent.com/u/56973176?v=4",
+      "profile": "https://github.com/yannicpan",
+      "contributions": [
+        "bug"
+      ]
+    },
+    {
+      "login": "D3530L",
+      "name": "D3530L",
+      "avatar_url": "https://avatars.githubusercontent.com/u/114880358?v=4",
+      "profile": "https://github.com/D3530L",
+      "contributions": [
+        "bug"
+      ]
     }
   ],
   "commitType": "docs",

@@ -798,8 +798,10 @@ class ButtonRoutingMixin:
                 return
             except win32_input.PhysicalKeyInUseError as exc:
                 if not self._recover_app_switcher_input(action):
-                    self._logger.exception(
-                        "button hold failed to deliver: error_type=%s detail=%s",
+                    # 原生输入已经按下同一个键时，注入会被拒绝；这属于
+                    # “Windows 先执行了”，不是异常路径（Issue #108）。
+                    self._logger.info(
+                        "button hold left to native input: error_type=%s detail=%s",
                         type(exc).__name__,
                         exc,
                     )
@@ -836,6 +838,7 @@ class ButtonRoutingMixin:
 
     def _end_button_key_hold(self, owner: object) -> None:
         with self._button_action_lock:
+            self._button_hold_repeat_suppressed.discard(owner)
             self._button_tap_hold_actions.pop(owner, None)
             entry = self._button_key_holds.pop(owner, None)
             if entry is None:
@@ -954,6 +957,8 @@ class ButtonRoutingMixin:
         """
 
         with self._button_action_lock:
+            if token in self._button_hold_repeat_suppressed:
+                return
             entry = self._button_key_holds.get(token)
             if entry is not None:
                 tokens, backend = entry
@@ -973,6 +978,17 @@ class ButtonRoutingMixin:
                     )
                     self._button_key_release_pending = tokens
                     self._schedule_button_input_release_retry_locked()
+                except win32_input.PhysicalKeyInUseError as exc:
+                    # 目标键已经被 Windows 的原生输入按住（常见于把遥控器
+                    # 枚举成鼠标/键盘的第三方固件）。继续注入既会重复触发，
+                    # 也会每 35ms 刷一条 ERROR；交给原生重复即可。
+                    self._button_hold_repeat_suppressed.add(token)
+                    self._logger.info(
+                        "button hold repeat handed to native input: "
+                        "button=%s error_type=%s",
+                        button_id,
+                        type(exc).__name__,
+                    )
                 except OSError as exc:
                     self._logger.exception(
                         "button hold repeat failed to deliver: error_type=%s",

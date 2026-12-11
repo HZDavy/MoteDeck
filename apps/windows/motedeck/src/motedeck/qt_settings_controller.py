@@ -3325,6 +3325,8 @@ class SettingsController(QObject):
                 },
                 button_inject_modes=self._model.to_inject_mode_map(),
                 validate_voice_hotkeys=False,
+                # 只有应用档案把「未设置」当成“明确清掉”；全局布局保持原语义。
+                secondary_unset_is_disabled=bool(self._mapping_edit_target),
             )
         except settings_ui.SettingsValidationError as exc:
             button_name = (
@@ -3351,8 +3353,14 @@ class SettingsController(QObject):
         if self._mapping_edit_target:
             store = self._app_profile_store()
             try:
-                store.update_mapping(self._mapping_edit_target,
-                                     app_profiles.snapshot(new_bindings, self._selected_device_id()))
+                store.update_mapping(
+                    self._mapping_edit_target,
+                    app_profiles.overlay_snapshot(
+                        new_bindings,
+                        self._selected_device_id(),
+                        global_bindings=self._bindings,
+                    ),
+                )
                 app_name = store.get(self._mapping_edit_target)["name"]
             except Exception as exc:  # noqa: BLE001 - a Qt slot must not escape
                 self._set_error_message(
@@ -5286,10 +5294,9 @@ class SettingsController(QObject):
         profile = self._selected_device_id()
         store = self._app_profile_store()
         try:
-            mapping = app_profiles.snapshot(self._bindings, profile)
             restored = self._openmexia_read_app_stash(profile)
-            if restored is not None:
-                mapping = restored
+            mapping = (restored if restored is not None
+                       else app_profiles.empty_mapping(profile))
             identity = store.ensure_app(
                 openmexia_client.APP_PROFILE_NAME,
                 openmexia_client.PROCESS_NAME,
@@ -8077,9 +8084,9 @@ class SettingsController(QObject):
                 identity = store.ensure_app(
                     display,
                     process,
-                    # A new application starts from the global layout; the
-                    # caller decides whether it becomes the edit target.
-                    app_profiles.snapshot(self._bindings, profile),
+                    # A new application inherits the global layout until the
+                    # user changes a key; only the override is stored.
+                    app_profiles.empty_mapping(profile),
                 )
             entry = store.get(identity)
             # Follow the Logi Options+ flow: adding an application starts
@@ -8095,10 +8102,10 @@ class SettingsController(QObject):
                     self.mappingEditTargetChanged.emit()
                     self._load_bindings_into_model()
             self._refresh_mapping_presets()
-            message = f"已添加「{entry['name']}」；它的按键映射与全局设置分开保存。"
+            message = f"已添加「{entry['name']}」；它默认沿用全局布局，改过的按键只对它生效。"
             if switched:
                 message = (f"已添加「{entry['name']}」；按键列表已切换到它，"
-                           "这里改的按键只对这个应用生效。")
+                           "默认沿用全局布局，这里改的按键只对这个应用生效。")
             return {"ok": True, "id": identity, "message": message}
         except Exception as exc:  # noqa: BLE001 - Qt slots must not escape
             detail = str(exc)

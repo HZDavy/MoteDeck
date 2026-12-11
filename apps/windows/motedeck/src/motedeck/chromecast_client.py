@@ -20,6 +20,9 @@ from .chromecast_pipe_windows import Pipe, PipeError, api, inspect_peer, verify_
 
 _MESSAGES = {
     "source_unconfirmed": "还没有核实这只遥控器的信号，请唤醒遥控器后重新启动服务。",
+    "device_not_found": "系统没有给出这台已配对遥控器的蓝牙身份，可能还没连接上；请短按遥控器按键唤醒后重新启动服务，仍失败请导出日志。",
+    "device_ambiguous": "系统同时报告了多台同身份的蓝牙设备，无法唯一确认遥控器；请删除多余的已配对设备后重新启动服务。",
+    "device_open_failed": "系统未能打开这台遥控器的蓝牙设备对象；请重新配对后重试，仍失败请导出日志。",
     "unsupported_layout": "这只 Chromecast 的报告格式尚未验证，本次没有接收按键。",
     "input_interface_unavailable": "Windows 尚未提供谷歌遥控器的按键接口，请短按遥控器方向键后重新启动服务；仍失败请导出日志。",
     "input_identity_unconfirmed": "未找到属于所选谷歌遥控器的按键接口，请导出日志核查设备身份。",
@@ -34,6 +37,12 @@ _MESSAGES = {
     "hid_symbol_unavailable": "未能下载当前蓝牙驱动的符号文件，已停止接收；请检查网络后重试或导出日志。",
     "hid_symbol_no_public_pdb": "当前 Windows 蓝牙驱动版本没有公开符号，已改用备用接收通道；备用通道也失败时请导出日志。",
     "hid_gatt_unavailable": "当前 Windows 蓝牙驱动版本没有公开符号，备用接收通道也未能建立；请导出日志，我们会在后续版本适配。",
+    "hid_tap_failed": "谷歌按键接收的驱动钩子未能启动，已停止接收；请导出日志核查。",
+    "hid_tap_access_denied": "谷歌按键接收没有取得驱动进程的访问权限，已停止接收；请重新启动服务并在管理员授权时点“是”。",
+    "hid_tap_process_gone": "谷歌按键接收的驱动宿主进程已退出，正在自动重连；持续失败请导出日志。",
+    "hid_tap_service_unavailable": "谷歌按键接收的注入服务不可用，正在自动重连；持续失败请重装软件或导出日志。",
+    "hid_tap_transport_failed": "谷歌按键接收的注入通道异常，正在自动重连；持续失败请导出日志。",
+    "hid_tap_timeout": "谷歌按键接收的驱动钩子启动超时，正在自动重连；持续失败请导出日志。",
     "hid_capture_failed": "谷歌按键接收没有取得可靠报告，已停止接收；请导出日志核查。",
     "hid_host_detached": "谷歌遥控器与系统的连接断开了，正在自动重连；长时间未恢复请唤醒遥控器。",
     "hid_callback_failed": "谷歌按键接收的底层回调异常，正在自动重连；持续失败请导出日志。",
@@ -48,9 +57,22 @@ def message(reason):
     return _MESSAGES.get(reason, "Chromecast 按键接收未就绪或已中断，请重新启动服务。")
 
 
+# 迟到时可以安全丢弃的语音事件：PCM 和诊断探针。host_start/host_stop/
+# state/control 等控制事件丢了会让桌面端漏掉松手、快捷键一直按着，
+# 接收端也会卡在 blocked，所以迟到也必须照常交付。
+_DROPPABLE_STALE_VOICE_EVENTS = frozenset({"audio", "probe"})
+
+
+def stale_voice_event(event, now):
+    """Return (stale, drop) for one received voice event."""
+    age = now - event["time"]
+    stale = not -.1 <= age <= 1
+    return stale, stale and event["event"] in _DROPPABLE_STALE_VOICE_EVENTS
+
+
 class Client:
     def __init__(self, entity, *, mode, on_edge, on_lost=None, on_voice=None, on_reopen=None,
-                 trace_enabled=None):
+                 trace_enabled=None, winuhid_generation=None):
         if mode not in ("detect", "run", "setup") or (mode == "setup" and on_voice is not None):
             raise ValueError("invalid_mode")
         self.identity = SessionIdentity.create(entity)
@@ -59,6 +81,7 @@ class Client:
         self.on_voice = on_voice
         self.on_reopen = on_reopen
         self._trace_enabled = trace_enabled
+        self._winuhid_generation = winuhid_generation
         self._voice_commands = queue.Queue(maxsize=32)
         self.cancel, self.finished, self.ready = threading.Event(), threading.Event(), threading.Event()
         self.thread = None
@@ -122,7 +145,11 @@ class Client:
         deadline = time.monotonic() + 40
         if self.mode == "setup":
             while not self.finished.wait(.02):
-                if time.monotonic() >= deadline or (cancel_event and cancel_event.is_set()):
+                now = time.monotonic()
+                if self._launch_pending:
+                    # 用户还在 UAC 窗口上确认授权：不能按启动超时取消。
+                    deadline = now + 40
+                if now >= deadline or (cancel_event and cancel_event.is_set()):
                     self.stop()
                     raise RuntimeError(message(self.reason))
             if (self.reason != "configured" or not self.cleanup_confirmed or not self.exit_succeeded
@@ -133,7 +160,11 @@ class Client:
                 raise RuntimeError(message(self.reason))
             return
         while not self.ready.wait(.02):
-            if self.finished.is_set() or time.monotonic() >= deadline or (cancel_event and cancel_event.is_set()):
+            now = time.monotonic()
+            if self._launch_pending:
+                # 用户还在 UAC 窗口上确认授权：不能按启动超时取消。
+                deadline = now + 40
+            if self.finished.is_set() or now >= deadline or (cancel_event and cancel_event.is_set()):
                 self.stop()
                 raise RuntimeError(message(self.reason))
         if self.finished.is_set() or self.cancel.is_set() or (cancel_event and cancel_event.is_set()):
@@ -230,7 +261,7 @@ class Client:
             # without waiting for this thread.
             self._launch_pending = True
             try:
-                child = launch_worker(self.identity, parent)
+                child = launch_worker(self.identity, parent, self._winuhid_generation or "")
             finally:
                 self._launch_pending = False
             kernel, _ = api()
@@ -313,8 +344,17 @@ class Client:
                                 "capture_length_match",
                             )))
                     elif event["type"] == "voice":
-                        if not -.1 <= time.monotonic() - event["time"] <= 1:
-                            raise PipeError("capture_lost")
+                        now = time.monotonic()
+                        stale, drop = stale_voice_event(event, now)
+                        if stale:
+                            # 高负载时语音事件会排队；迟到不该把整个接收服务停掉，
+                            # 但只有 PCM/探针可以丢，控制事件仍要交付。
+                            logging.getLogger("motedeck").warning(
+                                "Chromecast %s stale voice event: event=%s age_ms=%s",
+                                "dropped" if drop else "delivered", event["event"],
+                                int((now - event["time"]) * 1000))
+                            if drop:
+                                continue
                         if event["event"] == "probe":
                             logging.getLogger("motedeck").info("Chromecast voice receive %s", event["data"])
                         if event["event"] == "lifecycle":

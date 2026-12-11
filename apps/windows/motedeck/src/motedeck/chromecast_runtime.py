@@ -12,6 +12,9 @@ from dataclasses import dataclass
 from typing import Callable, Any
 from . import bridge_runtime_status
 
+# 开机时蓝牙栈还没就绪，电量监听会静默退出；后台按这个间隔补启动几次。
+_BATTERY_RETRY_DELAYS = (10, 20, 30, 60, 120)
+
 
 @dataclass(frozen=True)
 class RuntimeServices:
@@ -37,6 +40,7 @@ class ChromecastRuntime:
         self.voice_host = None
         self.stopping = threading.Event()
         self._battery_monitor = None
+        self._battery_task = None
 
     async def stop(self):
         self.stopping.set()
@@ -68,17 +72,53 @@ class ChromecastRuntime:
             self.services.set_input_state(raw_input_state="chromecast_reconnecting", hid_tap_state="starting")
             self.services.publish_status(bridge_runtime_status.BridgeConnectionState.WAITING_FOR_DEVICE)
 
+    async def _keep_battery_monitor(self):
+        """开机时连不上蓝牙会静默放弃电量，后台补启动几次。"""
+        start = self.services.start_battery_monitor
+        if start is None:
+            return
+        for delay in _BATTERY_RETRY_DELAYS:
+            if self.stopping.is_set():
+                return
+            await asyncio.sleep(delay)
+            if self.stopping.is_set():
+                return
+            monitor = self._battery_monitor
+            if monitor is not None and getattr(monitor, "ready", False):
+                return
+            try:
+                replacement = await start()
+            except Exception as exc:
+                self.services.logger.warning(
+                    "Chromecast battery monitor unavailable: error_type=%s",
+                    type(exc).__name__,
+                )
+                continue
+            if replacement is not None:
+                self._battery_monitor = replacement
+
     async def run(self) -> None:
         from .chromecast_client import Client, message
         self.services.set_input_state(raw_input_state="starting", hid_tap_state="starting",
                                       voice_key_physicalizer_state="not_used")
         self.services.publish_status(bridge_runtime_status.BridgeConnectionState.CONNECTING)
         self.voice_host = self.services.create_voice_host()
+        # 提前建好 WinUHid 宿主管道；服务 worker 已提权，会以子进程拉起宿主，
+        # 用户只需要确认服务这一次 UAC。
+        winuhid_generation = None
+        try:
+            from . import winuhid_host_windows
+
+            winuhid_host_windows.cancel_pending_host()
+            winuhid_generation = winuhid_host_windows.prepare_elevated_host()
+        except Exception:
+            winuhid_generation = None
         self.client = Client(self.services.selected_key(), mode="run", on_edge=self.on_edge,
                                   on_lost=self.cancel_input,
                                   on_voice=self.voice_host.enqueue,
                                   on_reopen=self.on_reopen,
-                                  trace_enabled=self.services.trace_enabled)
+                                  trace_enabled=self.services.trace_enabled,
+                                  winuhid_generation=winuhid_generation)
         self.voice_host.start(self.client)
         try:
             # Keyboard ownership is shared safety infrastructure, not the
@@ -96,6 +136,7 @@ class ChromecastRuntime:
                         "Chromecast battery monitor unavailable: error_type=%s",
                         type(exc).__name__,
                     )
+                self._battery_task = asyncio.create_task(self._keep_battery_monitor())
             while not self.stopping.is_set() and not self.client.finished.is_set():
                 await asyncio.sleep(.05)
             if self.client.finished.is_set() and not self.stopping.is_set():
@@ -113,11 +154,20 @@ class ChromecastRuntime:
             while not self.stopping.is_set():
                 await asyncio.sleep(.1)
         finally:
+            try:
+                from . import winuhid_host_windows
+
+                winuhid_host_windows.cancel_pending_host()
+            except Exception:
+                pass
             # Keep ownership on teardown failure; the desktop must not switch
             # entities over a receiver whose exit has not been confirmed.
             self.services.logger.info("Chromecast shutdown: stage=cancel_input state=begin")
             self.cancel_input()
             self.services.logger.info("Chromecast shutdown: stage=cancel_input state=done")
+            if self._battery_task is not None:
+                self._battery_task.cancel()
+                self._battery_task = None
             if self._battery_monitor is not None:
                 self._battery_monitor.stop()
                 self._battery_monitor = None

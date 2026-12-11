@@ -260,17 +260,10 @@ class ButtonMappingModel(QAbstractListModel):
         return dict(self._action_text)
 
     def to_secondary_display_map(self) -> Dict[str, Dict[str, str]]:
-        return {
-            button_id: {
-                trigger: (
-                    ""
-                    if text == settings_ui.SECONDARY_UNCONFIGURED_DISPLAY
-                    else text
-                )
-                for trigger, text in trigger_map.items()
-            }
-            for button_id, trigger_map in self._secondary_action_text.items()
-        }
+        # 「未设置」原样交出去：空串 = 这一格没配置、不要写；
+        # 「未设置」= 用户明确清掉这条手势，应用档案里要写成覆盖。
+        return {button_id: dict(trigger_map)
+                for button_id, trigger_map in self._secondary_action_text.items()}
 
     def to_display_note_map(self) -> Dict[str, Dict[str, str]]:
         return {

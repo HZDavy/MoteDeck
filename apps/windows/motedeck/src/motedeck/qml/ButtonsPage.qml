@@ -1908,6 +1908,13 @@ Item {
             }
         }
 
+        // 切换编辑目标时只暂存当前行，不关闭面板：面板保持打开，
+        // refreshOpenEditor 才能把草稿按旧目标读回来。
+        function pauseSessionForTargetSwitch() {
+            if (visible && rowIndex >= 0)
+                stashRowDraft()
+        }
+
         // 会话里还没落盘的修改统计：改了几处、几颗按键、几个应用，
         // 给「放弃修改」弹窗做汇总提示。当前行改了但还没进缓冲的也算一处。
         function pendingEditSummary() {
@@ -2805,6 +2812,8 @@ Item {
                     }
                     function onMappingEditTargetChanged() {
                         // 控制器先发信号再换模型，所以等模型换完再刷新面板。
+                        // 先按旧目标把当前行草稿暂存，避免换应用时丢改动。
+                        actionEditor.pauseSessionForTargetSwitch()
                         Qt.callLater(root.refreshOpenEditor)
                     }
                     function onActivePageIndexChanged() {

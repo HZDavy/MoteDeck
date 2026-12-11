@@ -241,7 +241,7 @@ try {
     Assert-LastExitCode "fetch-winuhid.ps1"
     # CI may build without WinUHid (see build-provenance.ps1), but a real
     # candidate installer must bundle it or users silently lose that backend.
-    $winUHidDll = Join-Path "build" "third_party" "winuhid" "WinUHid.dll"
+    $winUHidDll = Join-Path "build" (Join-Path "third_party" (Join-Path "winuhid" "WinUHid.dll"))
     if (-not (Test-Path -LiteralPath $winUHidDll -PathType Leaf)) {
         throw "WinUHid.dll is missing; build/fetch-winuhid.ps1 -SourcePackage <folder> must supply it before a candidate build"
     }

@@ -711,5 +711,67 @@ class AppProfileStoreTests(unittest.TestCase):
         self.assertEqual(key_mapping.MAX_VOICE_SLOTS, 99)
 
 
+class SparseOverlayTests(unittest.TestCase):
+    def setUp(self):
+        self.profile = device_catalog.RC003_ID
+        self.global_bindings = config.default_key_bindings(self.profile)
+
+    def test_empty_mapping_inherits_the_global_layout(self):
+        resolved = app_profiles.resolve_mapping(
+            self.global_bindings,
+            app_profiles.empty_mapping(self.profile),
+            self.profile,
+        )
+        self.assertEqual(resolved["bindings"], self.global_bindings["bindings"])
+
+    def test_global_edit_reaches_an_app_created_before_it(self):
+        app = app_profiles.empty_mapping(self.profile)
+        changed = copy.deepcopy(self.global_bindings)
+        changed["bindings"]["ok"] = {"kind": "escape", "keys": []}
+        resolved = app_profiles.resolve_mapping(changed, app, self.profile)
+        self.assertEqual(resolved["bindings"]["ok"], {"kind": "escape", "keys": []})
+
+    def test_overlay_keeps_an_explicit_disabled_secondary(self):
+        global_bindings = copy.deepcopy(self.global_bindings)
+        global_bindings["secondary_bindings"] = {
+            "ok": {"long_press": {"kind": "key_combo", "keys": ["f1"]}}
+        }
+        app = app_profiles.snapshot(global_bindings, self.profile)
+        app["secondary_bindings"]["ok"]["long_press"] = {"kind": "disabled", "keys": []}
+        sparse = app_profiles.overlay_snapshot(
+            app, self.profile, global_bindings=global_bindings
+        )
+        self.assertEqual(
+            sparse["secondary_bindings"]["ok"]["long_press"]["kind"], "disabled"
+        )
+        resolved = app_profiles.resolve_mapping(
+            global_bindings,
+            json.loads(json.dumps(sparse)),
+            self.profile,
+        )
+        self.assertEqual(
+            resolved["secondary_bindings"]["ok"]["long_press"]["kind"], "disabled"
+        )
+
+    def test_overlay_drops_buttons_equal_to_the_global(self):
+        app = app_profiles.snapshot(self.global_bindings, self.profile)
+        sparse = app_profiles.overlay_snapshot(
+            app, self.profile, global_bindings=self.global_bindings
+        )
+        self.assertEqual(
+            sparse, {"bindings": {}, "secondary_bindings": {}, "display_notes": {}}
+        )
+
+    def test_overlay_keeps_only_changed_buttons(self):
+        global_bindings = copy.deepcopy(self.global_bindings)
+        global_bindings["bindings"]["ok"] = {"kind": "escape", "keys": []}
+        app = app_profiles.snapshot(global_bindings, self.profile)
+        app["bindings"]["ok"] = {"kind": "key_combo", "keys": ["enter"]}
+        sparse = app_profiles.overlay_snapshot(
+            app, self.profile, global_bindings=global_bindings
+        )
+        self.assertEqual(set(sparse["bindings"]), {"ok"})
+
+
 if __name__ == "__main__":
     unittest.main()

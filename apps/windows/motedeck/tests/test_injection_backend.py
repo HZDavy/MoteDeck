@@ -12,8 +12,10 @@ from motedeck import (
     injection_backend,
     interception_runtime_windows,
     key_mapping,
+    pipe_windows,
     win32_input,
     win32_keys,
+    winuhid_host_windows,
 )
 
 
@@ -1132,6 +1134,20 @@ class BackendDispatchTests(unittest.TestCase):
             ],
         )
 
+    def test_winuhid_backend_ignores_an_unset_voice_shortcut(self):
+        # An unset voice slot resolves to no tokens.  The host protocol rejects
+        # an empty token list, so the backend must treat it as a no-op instead
+        # of poisoning the voice runtime with an unavailable-backend error.
+        backend = injection_backend.WinUHidBackend()
+        with mock.patch.object(
+            injection_backend.winuhid_host_windows, "ensure_host"
+        ) as ensure_host:
+            backend.key_down(())
+            backend.key_up(())
+            backend.key_repeat(())
+            backend.key_tap(())
+        ensure_host.assert_not_called()
+
     def test_winuhid_backend_never_launches_the_host_without_the_driver(self):
         # A missing driver used to launch the elevated host on every press, so
         # each key press raised another UAC prompt.
@@ -1189,6 +1205,66 @@ class WinUHidHostResetTests(unittest.TestCase):
             injection_backend.winuhid_host_windows, "_client", None
         ):
             injection_backend.winuhid_host_windows.reset_host()
+
+
+class WinUHidPendingHostTests(unittest.TestCase):
+    def _peer(self, pid):
+        return pipe_windows.Peer(pid, 1, "S-1-5-21-1", 1, "python.exe")
+
+    def _host(self, connect_error=None):
+        host = winuhid_host_windows.WinUHidHost()
+        pending = mock.Mock()
+        pending.peer_pid.return_value = 500
+        if connect_error is not None:
+            pending.connect.side_effect = connect_error
+        host._pipe = pending
+        host._pending = True
+        return host, pending
+
+    def test_pending_host_from_elevated_worker_is_adopted(self):
+        host, pending = self._host()
+        with mock.patch.object(winuhid_host_windows.pipe_windows, "inspect_peer",
+                               side_effect=self._peer), \
+                mock.patch.object(winuhid_host_windows.pipe_windows, "verify_same_user_image"), \
+                mock.patch.object(winuhid_host_windows, "_process_elevated", return_value=True), \
+                mock.patch.object(winuhid_host_windows, "_launch_host") as launch, \
+                mock.patch.object(winuhid_host_windows.WinUHidHost, "_read_message",
+                                  return_value={"event": "ready"}):
+            host.ensure_started()
+        self.assertTrue(host.running)
+        launch.assert_not_called()
+        pending.connect.assert_called_once()
+        pending.close.assert_not_called()
+
+    def test_missing_pending_host_falls_back_to_launch(self):
+        host, pending = self._host(pipe_windows.PipeError("pipe_connect_failed"))
+        fresh = mock.Mock()
+        fresh.peer_pid.return_value = 600
+        with mock.patch.object(winuhid_host_windows.pipe_windows, "inspect_peer",
+                               side_effect=self._peer), \
+                mock.patch.object(winuhid_host_windows.pipe_windows, "verify_same_user_image"), \
+                mock.patch.object(winuhid_host_windows.pipe_windows, "Pipe", return_value=fresh), \
+                mock.patch.object(winuhid_host_windows, "_launch_host", return_value=600) as launch, \
+                mock.patch.object(winuhid_host_windows.WinUHidHost, "_read_message",
+                                  return_value={"event": "ready"}):
+            host.ensure_started()
+        self.assertTrue(host.running)
+        launch.assert_called_once()
+        pending.close.assert_called_once()
+
+    def test_pending_host_unavailable_is_reported_without_second_uac(self):
+        host, pending = self._host()
+        with mock.patch.object(winuhid_host_windows.pipe_windows, "inspect_peer",
+                               side_effect=self._peer), \
+                mock.patch.object(winuhid_host_windows.pipe_windows, "verify_same_user_image"), \
+                mock.patch.object(winuhid_host_windows, "_process_elevated", return_value=True), \
+                mock.patch.object(winuhid_host_windows, "_launch_host") as launch, \
+                mock.patch.object(winuhid_host_windows.WinUHidHost, "_read_message",
+                                  return_value={"event": "unavailable", "reason": "driver"}):
+            with self.assertRaises(winuhid_host_windows.winuhid_windows.WinUHidUnavailableError):
+                host.ensure_started()
+        launch.assert_not_called()
+        pending.close.assert_called_once()
 
 
 if __name__ == "__main__":

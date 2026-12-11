@@ -57,6 +57,8 @@ INJECT_MODE_LABELS = {
     INJECT_MODE_INTERCEPTION: "Interception（驱动级）",
 }
 
+_KEY_REQUEST_OPS = ("key_down", "key_up", "key_repeat", "key_tap")
+
 # Re-exported so callers can catch an unavailable driver without importing the
 # low-level runtime module themselves.
 InterceptionUnavailableError = interception_runtime_windows.InterceptionUnavailableError
@@ -395,6 +397,10 @@ class WinUHidBackend:
     name = INJECT_MODE_WINUHID
 
     def _request(self, message: dict) -> None:
+        if message.get("op") in _KEY_REQUEST_OPS and not message.get("tokens"):
+            # 未录制的语音槽会解析出空快捷键。其他后端把空 token 当空转，
+            # 但宿主协议不接受空列表，这里提前跳过。
+            return
         # Never launch the elevated host when the driver is gone: the host would
         # fail immediately and every press would raise another UAC prompt.
         if winuhid_driver_install.driver_installed() is False:

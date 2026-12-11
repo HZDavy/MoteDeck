@@ -184,7 +184,7 @@ class VoiceShortcutSession:
                 "voice hotkey action failed and safety key-up remains pending"
             )
             return False
-        except OSError:
+        except OSError as error:
             self._stop_hold_repeat_locked()
             self._stop_mute_guard_locked()
             if action == voice_controller.VoiceHostAction.KEY_DOWN:
@@ -192,7 +192,11 @@ class VoiceShortcutSession:
                 self.pending_backend = None
                 self.pending_inject_mode = None
                 self.active_backend = None
-            self.logger.exception("voice hotkey action failed to fully deliver")
+            self.logger.exception(
+                "voice hotkey action failed to fully deliver: error_type=%s inject_mode=%s",
+                error,
+                inject_mode or "default",
+            )
             return False
 
     @staticmethod

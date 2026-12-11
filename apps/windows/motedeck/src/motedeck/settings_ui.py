@@ -1023,6 +1023,7 @@ def build_save_model(
     voice_slot_hotkeys: Optional[Dict[str, str]] = None,
     validate_voice_hotkeys: bool = True,
     button_inject_modes: Optional[Dict[str, str]] = None,
+    secondary_unset_is_disabled: bool = False,
 ) -> Tuple[dict, dict]:
     """Pure validation+build step for "Save"/"Restore defaults", with no Tk
     dependency at all - directly unit tested without constructing any
@@ -1121,6 +1122,17 @@ def build_save_model(
             if not isinstance(trigger_map, dict):
                 continue
             for trigger_name, text in trigger_map.items():
+                if (secondary_unset_is_disabled
+                        and str(text).strip() == SECONDARY_UNCONFIGURED_DISPLAY
+                        and trigger_name
+                        != key_mapping.ButtonTrigger.SINGLE_CLICK.value):
+                    # 应用档案里「未设置」是明确清掉这条手势，要写成覆盖；
+                    # 空串才表示这一格没配置、不要写。
+                    secondary_bindings.setdefault(button_id, {})[trigger_name] = {
+                        "kind": key_mapping.ActionKind.DISABLED.value,
+                        "keys": [],
+                    }
+                    continue
                 action = _validated_button_action(
                     button_id,
                     trigger_name,

@@ -69,6 +69,11 @@ class BatteryMonitor:
             self._ready.is_set() or time.monotonic() < self._deadline
         )
 
+    @property
+    def ready(self) -> bool:
+        """已经读到过一次电量并在监听通知。"""
+        return self._ready.is_set() and not self._stopped.is_set()
+
     def _publish(self, level) -> None:
         # Runs on the ATVV/app loop; queued results are checked again after
         # stop/timeout, not merely when the native callback arrived.

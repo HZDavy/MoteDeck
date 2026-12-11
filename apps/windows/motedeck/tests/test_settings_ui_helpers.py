@@ -298,6 +298,36 @@ class BuildSaveModelTests(unittest.TestCase):
         self.base_config = {"voice_hotkey": "ralt"}
         self.base_bindings = {"schema_version": 1, "bindings": {}}
 
+    def test_unset_secondary_is_disabled_only_for_app_profiles(self):
+        base = {"schema_version": 1, "bindings": {}, "secondary_bindings": {}}
+        primary = {"up": "Ctrl+F9"}
+        secondary = {"up": {"long_press": settings_ui.SECONDARY_UNCONFIGURED_DISPLAY}}
+        _, app_saved = build_save_model(
+            button_display_map=primary,
+            secondary_display_map=secondary,
+            hotkey_text="ralt",
+            endpoint_display_text="",
+            base_config=self.base_config,
+            base_bindings=base,
+            selected_device_profile=device_catalog.RC003_ID,
+            secondary_unset_is_disabled=True,
+        )
+        self.assertEqual(
+            app_saved["secondary_bindings"]["up"]["long_press"],
+            {"kind": "disabled", "keys": []},
+        )
+        _, global_saved = build_save_model(
+            button_display_map=primary,
+            secondary_display_map=secondary,
+            hotkey_text="ralt",
+            endpoint_display_text="",
+            base_config=self.base_config,
+            base_bindings=base,
+            selected_device_profile=device_catalog.RC003_ID,
+        )
+        self.assertNotIn("up", global_saved["secondary_bindings"])
+
+
     def test_untouched_legacy_keys_keep_order_for_all_gestures(self):
         modifier_vks = (0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5)
         rejected_vks = (0x00, 0xFF, 0x01, 0x02, 0x04, 0x05, 0x06, 0xE5, 0xE7)

@@ -2372,6 +2372,34 @@ class OrdinaryButtonGestureWiringTests(_AppWiringTestCase):
             self.app._on_button_event("up", False, event_source="hid_tap")
             fake_backend.key_up.assert_called_once_with(tokens)
 
+    def test_hold_repeat_stops_when_native_input_owns_the_key(self):
+        timers = self._use_recorded_repeat_timers()
+        fake_backend = mock.Mock()
+        fake_backend.key_down.side_effect = [
+            None,
+            win32_input.PhysicalKeyInUseError("held"),
+        ]
+        with mock.patch.object(
+            app_module.injection_backend, "backend_for", return_value=fake_backend
+        ), mock.patch.object(
+            app_module.element_navigation_control_windows,
+            "route_mapped_navigation_key", return_value=False,
+        ):
+            self.app._bindings["bindings"]["up"] = key_mapping.ButtonAction(
+                kind=key_mapping.ActionKind.ARROW_UP,
+                inject_mode=key_mapping.INJECT_MODE_WINUHID,
+            ).to_dict()
+            self.app._on_button_event("up", True, event_source="hid_tap")
+            self.assertEqual(fake_backend.key_down.call_count, 1)
+            # 第一次 repeat 发现目标键已被原生输入按住，后续不再重试，
+            # 也不再把每一次失败打成 ERROR。
+            timers[-1].fire()
+            self.assertEqual(fake_backend.key_down.call_count, 2)
+            timers[-1].fire()
+            self.assertEqual(fake_backend.key_down.call_count, 2)
+            self.app._on_button_event("up", False, event_source="hid_tap")
+            self.assertEqual(self.app._button_hold_repeat_suppressed, set())
+
     def test_every_held_action_uses_the_system_repeat_rate(self):
         timers = self._use_recorded_repeat_timers()
         # No per-button exceptions: arrows, backspace and volume all repeat at

@@ -36,7 +36,7 @@ class SelectionContractTests(unittest.TestCase):
         devices = [SimpleNamespace(name=name, properties={"System.Devices.Aep.ContainerId": value})
                    for name, value in (
                        ("mi rc", "11111111-1111-4111-8111-111111111111"),
-                       ("Google TV Remote", "22222222-2222-4222-8222-222222222222"),
+                       ("Generic TV Remote", "22222222-2222-4222-8222-222222222222"),
                        (" \x00\n ", "33333333-3333-4333-8333-333333333333"))]
         winrt = SimpleNamespace(
             bluetooth_le_device=SimpleNamespace(get_device_selector_from_pairing_state=mock.Mock(return_value="paired")),
@@ -46,13 +46,29 @@ class SelectionContractTests(unittest.TestCase):
             self.assertEqual(selection.scan_main([str(path)]), 0)
             rows = {row["key"]: row for row in selection._read_scan_result(str(path), 0)}
             self.assertEqual(rows[A]["label"], selection.label(A, selection.RC001_PROFILE))
-            self.assertEqual(rows[B]["label"], "Google TV Remote（暂不支持）")
+            self.assertEqual(rows[B]["label"], "Generic TV Remote（暂不支持）")
             unnamed = selection.container_key(devices[2].properties["System.Devices.Aep.ContainerId"])
             self.assertEqual(rows[unnamed]["label"], f"未命名蓝牙设备 · {unnamed[:6].upper()}（暂不支持）")
             with self.assertRaises(selection.SelectionError):
                 selection.add_device(selection.empty_selection(), rows[B])
             saved = selection.add_device(selection.empty_selection(), rows[A])
             self.assertEqual(saved["devices"], [{"key": A, "profile": "xiaomi-rc001"}])
+
+    def test_google_tv_remote_broadcast_name_is_chromecast(self):
+        # 第三方 G9N9N 广播 "Google TV Remote"，硬件身份与官方款一致。
+        device = SimpleNamespace(name="Google TV Remote",
+                                 properties={"System.Devices.Aep.ContainerId": "22222222-2222-4222-8222-222222222222"})
+        winrt = SimpleNamespace(
+            bluetooth_le_device=SimpleNamespace(get_device_selector_from_pairing_state=mock.Mock(return_value="paired")),
+            device_information=SimpleNamespace(find_all_async_aqs_filter_and_additional_properties=mock.AsyncMock(return_value=[device])))
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(ble_transport_winrt, "_import_winrt", return_value=winrt):
+            path = Path(directory) / "scan.json"
+            self.assertEqual(selection.scan_main([str(path)]), 0)
+            rows = {row["key"]: row for row in selection._read_scan_result(str(path), 0)}
+            self.assertEqual(rows[B]["profile"], selection.CHROMECAST_PROFILE)
+            self.assertEqual(rows[B]["label"], selection.label(B, selection.CHROMECAST_PROFILE))
+            saved = selection.add_device(selection.empty_selection(), rows[B])
+            self.assertEqual(saved["devices"], [{"key": B, "profile": "chromecast-remote"}])
 
     def test_old_config_requires_explicit_choice_without_touching_mappings(self):
         self.assertEqual(selection.active_key(config.default_config()), "")
