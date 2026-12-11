@@ -97,6 +97,7 @@ class VoiceShortcutSession:
         voice_slot: Optional[int] = None,
         inject_mode: Optional[str] = None,
         require_tracked_hold: bool = True,
+        tap_edges: bool = False,
     ) -> bool:
         backend = backend_override or self.services.configured_backend()
         tokens = tokens_override or self.recorded_tokens()
@@ -129,17 +130,35 @@ class VoiceShortcutSession:
                 self.pending_backend = backend
                 self.pending_inject_mode = inject_mode
             self.send_action(
-                action, tokens, inject_mode, require_tracked_hold=require_tracked_hold
+                action,
+                tokens,
+                inject_mode,
+                require_tracked_hold=require_tracked_hold,
+                tap_edges=tap_edges,
             )
-            if action == voice_controller.VoiceHostAction.KEY_DOWN:
-                self.active_backend = backend
-                self._start_hold_repeat_locked()
-                self._start_mute_guard_polling_locked()
-            if action == voice_controller.VoiceHostAction.KEY_UP:
+            if tap_edges:
+                # A complete tap leaves nothing physically down, so neither
+                # edge leaves an outstanding release behind.  The pending
+                # fields only ever survive when a tap's key-up could not be
+                # confirmed.
                 self.pending_tokens = None
                 self.pending_backend = None
                 self.pending_inject_mode = None
                 self.active_backend = None
+            elif action == voice_controller.VoiceHostAction.KEY_DOWN:
+                self.active_backend = backend
+                self._start_hold_repeat_locked()
+            if action == voice_controller.VoiceHostAction.KEY_DOWN:
+                # The voice session lasts until the remote key is released:
+                # keep watching our playback session so an input method muting
+                # it mid-hold is undone again.
+                self._start_mute_guard_polling_locked()
+            if action == voice_controller.VoiceHostAction.KEY_UP:
+                if not tap_edges:
+                    self.pending_tokens = None
+                    self.pending_backend = None
+                    self.pending_inject_mode = None
+                    self.active_backend = None
                 self.services.resume_tracking()
             return True
         except win32_input.Win32InputUnavailableError:
@@ -155,6 +174,8 @@ class VoiceShortcutSession:
         except win32_input.InputCleanupIncompleteError:
             self._stop_hold_repeat_locked()
             self._stop_mute_guard_locked()
+            # The tap's own key-up could not be confirmed: the shortcut may
+            # still be physically down, so keep the safety release owed.
             self.pending_tokens = tokens
             self.pending_backend = backend
             self.pending_inject_mode = inject_mode
@@ -185,13 +206,15 @@ class VoiceShortcutSession:
         inject_mode: Optional[str] = None,
         *,
         require_tracked_hold: bool = True,
+        tap_edges: bool = False,
     ) -> None:
         backend = injection_backend.backend_for(inject_mode)
-        if action == voice_controller.VoiceHostAction.KEY_DOWN:
-            if require_tracked_hold:
-                backend.key_down(tokens)
-            else:
-                backend.key_down(tokens, require_tracked_hold=False)
+        if tap_edges:
+            # 点按模式：按下和松开各重放一整次快捷键（按下+抬起成对发出），
+            # 目标输入法每次看到的都是完整的一次按键，而不是跨手势按住的组合键。
+            backend.key_tap(tokens)
+        elif action == voice_controller.VoiceHostAction.KEY_DOWN:
+            backend.key_down(tokens)
         else:
             backend.key_up(tokens)
 
@@ -416,6 +439,9 @@ class VoiceShortcutSession:
         self._stop_hold_repeat_locked()
         self._stop_mute_guard_locked()
         try:
+            # The safety release only owes the shortcut's key-up; in tap mode
+            # the press edge already sent a complete pair, so replaying the
+            # pair once more is what the backend can deliver.
             self.send_action(
                 voice_controller.VoiceHostAction.KEY_UP,
                 tokens,

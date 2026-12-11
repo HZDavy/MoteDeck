@@ -442,6 +442,65 @@ class MuteGuardTests(unittest.TestCase):
         session._stop_hold_repeat_locked()
 
 
+class TapEdgesTests(unittest.TestCase):
+    """tap_edges=True：按下和松开各重放一次完整快捷键（点按模式）。"""
+
+    def test_both_edges_send_a_complete_tap_and_leave_nothing_owed(self):
+        session, services = make_session()
+        backend = mock.Mock()
+        with mock.patch.object(
+            shortcut.injection_backend, "backend_for", return_value=backend
+        ):
+            self.assertTrue(
+                session.apply(
+                    voice_controller.VoiceHostAction.KEY_DOWN, tap_edges=True
+                )
+            )
+            self.assertTrue(
+                session.apply(
+                    voice_controller.VoiceHostAction.KEY_UP, tap_edges=True
+                )
+            )
+        self.assertEqual(
+            backend.key_tap.call_args_list,
+            [mock.call(("ctrl", "win")), mock.call(("ctrl", "win"))],
+        )
+        backend.key_down.assert_not_called()
+        backend.key_up.assert_not_called()
+        backend.key_repeat.assert_not_called()
+        self.assertIsNone(session.pending_tokens)
+        self.assertIsNone(session.pending_backend)
+        self.assertIsNone(session.pending_inject_mode)
+        self.assertIsNone(session.active_backend)
+        self.assertIsNone(session.repeat_thread)
+        services.resume_tracking.assert_called_once_with()
+
+    def test_tap_mode_never_starts_the_typematic_repeat(self):
+        session, _ = make_session()
+        session._repeat_initial_delay = 0.01
+        backend = mock.Mock()
+        with mock.patch.object(
+            shortcut.injection_backend, "backend_for", return_value=backend
+        ):
+            session.apply(voice_controller.VoiceHostAction.KEY_DOWN, tap_edges=True)
+            time.sleep(0.1)
+            session.apply(voice_controller.VoiceHostAction.KEY_UP, tap_edges=True)
+        backend.key_repeat.assert_not_called()
+
+    def test_hold_mode_keeps_the_original_key_down_key_up(self):
+        session, _ = make_session()
+        backend = mock.Mock()
+        with mock.patch.object(
+            shortcut.injection_backend, "backend_for", return_value=backend
+        ):
+            session.apply(voice_controller.VoiceHostAction.KEY_DOWN)
+            session.apply(voice_controller.VoiceHostAction.KEY_UP)
+        backend.key_down.assert_called_once_with(("ctrl", "win"))
+        backend.key_up.assert_called_once_with(("ctrl", "win"))
+        backend.key_tap.assert_not_called()
+        session._stop_hold_repeat_locked()
+
+
 class VoiceControllerTests(unittest.TestCase):
     def test_press_marks_the_session_active_until_reset(self):
         session, _ = make_session()
