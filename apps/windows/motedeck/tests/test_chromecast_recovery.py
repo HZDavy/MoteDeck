@@ -106,6 +106,31 @@ class SystemProxyTests(unittest.TestCase):
             self.assertEqual(chromecast_hid_tap_windows._system_proxy(), "")
 
 
+class GoogleHardwareFamilyTests(unittest.TestCase):
+    def test_g9n9n_9451_hid_service_is_recognized(self):
+        name = (r"bthledevice\{00001812-0000-1000-8000-00805f9b34fb}"
+                r"_dev_vid&0118d1_pid&9451_rev&0105_c00000000")
+        self.assertIsNotNone(chromecast_hid_tap_windows._GOOGLE_HARDWARE.search(name))
+
+    def test_known_9450_services_are_still_recognized(self):
+        for name in (r"dev_vid&0118d1_pid&9450_rev&0110",
+                     r"dev_vid&0218d1_pid&9450_rev&011b"):
+            with self.subTest(name=name):
+                self.assertIsNotNone(chromecast_hid_tap_windows._GOOGLE_HARDWARE.search(name))
+
+    def test_other_google_pid_is_not_treated_as_remote(self):
+        name = r"dev_vid&0118d1_pid&9452_rev&0105"
+        self.assertIsNone(chromecast_hid_tap_windows._GOOGLE_HARDWARE.search(name))
+
+    def test_g9n9n_raw_input_path_is_supported(self):
+        path = r"HID\VID_18D1&PID_9451&REV_0105&MI_00"
+        self.assertTrue(chromecast_device_windows.supported_path(path))
+
+    def test_unknown_pid_raw_input_path_is_rejected(self):
+        path = r"HID\VID_18D1&PID_9452&REV_0105&MI_00"
+        self.assertFalse(chromecast_device_windows.supported_path(path))
+
+
 class GattReportDecodeTests(unittest.TestCase):
     def test_two_byte_consumer_usage_maps_to_key_code(self):
         # volume_up = 0x00E9 -> 报告码 0x0C

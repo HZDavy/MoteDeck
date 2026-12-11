@@ -62,7 +62,7 @@ try {
   @{status=[string]$_.Status; present=($props | Where-Object KeyName -eq DEVPKEY_Device_IsPresent).Data;
     problem_code=($props | Where-Object KeyName -eq DEVPKEY_Device_ProblemCode).Data}
  })
- $nodes=@($allNodes | Where-Object { $_.FriendlyName -match 'Chromecast' -or $_.InstanceId -match '18d1.*9450' } | Select-Object -First 32)
+ $nodes=@($allNodes | Where-Object { $_.FriendlyName -match 'Chromecast' -or $_.InstanceId -match '18d1.*945[01]' } | Select-Object -First 32)
  foreach($node in $nodes) {
   try {
    $props=@(Get-PnpDeviceProperty -InstanceId $node.InstanceId -KeyName DEVPKEY_Device_ContainerId,DEVPKEY_Device_IsPresent,DEVPKEY_Device_ProblemCode,DEVPKEY_Device_HardwareIds)

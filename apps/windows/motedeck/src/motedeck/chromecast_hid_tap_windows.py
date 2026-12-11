@@ -38,10 +38,8 @@ _PDB_FAILURES = {}
 SYMBOL_REASONS = frozenset({"hid_symbol_unavailable", "hid_symbol_no_public_pdb"})
 _HID_SERVICE = "{00001812-0000-1000-8000-00805f9b34fb}"
 # A: eight-byte reports; B: two-byte Consumer usages from the same model family.
-_GOOGLE_HARDWARE = (
-    "dev_vid&0118d1_pid&9450_rev&0110",
-    "dev_vid&0218d1_pid&9450_rev&011b",
-)
+# G9N9N 一类第三方固件会以 18D1:9451 出现，HID 服务名仍沿用同一格式。
+_GOOGLE_HARDWARE = re.compile(r"dev_vid&[0-9a-f]{2}18d1_pid&945[01]_rev&[0-9a-f]{4}", re.I)
 _ADDRESS_SUFFIX = re.compile(r"_([0-9a-f]{12})$", re.I)
 _SYMBOL = "Microsoft::Bluetooth::Profiles::HidOverGatt::HogpGattAdapter::OnReportValueChanged"
 
@@ -63,7 +61,7 @@ def selected_host_and_address(entity: str) -> tuple[int, str]:
             for index in range(count):
                 name = winreg.EnumKey(root, index)
                 folded = name.casefold()
-                if not folded.startswith(_HID_SERVICE) or not any(hardware in folded for hardware in _GOOGLE_HARDWARE):
+                if not folded.startswith(_HID_SERVICE) or _GOOGLE_HARDWARE.search(folded) is None:
                     continue
                 address = _ADDRESS_SUFFIX.search(name)
                 if address is None:
@@ -489,7 +487,7 @@ def google_remote_present() -> bool:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Enum\BTHLEDevice") as root:
             for index in range(winreg.QueryInfoKey(root)[0]):
                 name = winreg.EnumKey(root, index).casefold()
-                if name.startswith(_HID_SERVICE) and any(hardware in name for hardware in _GOOGLE_HARDWARE):
+                if name.startswith(_HID_SERVICE) and _GOOGLE_HARDWARE.search(name) is not None:
                     return True
     except (OSError, ValueError):
         return False

@@ -19,6 +19,8 @@ _EXPECTED_NAMES = frozenset({"chromecast remote", "google tv remote"})
 # Observed model/revision contract, NOT a default for arbitrary Chromecast
 # firmware. Both PnP identity and the live nonce proof must succeed each run.
 _VERIFIED_INPUT_HANDLES = {(0x18D1, 0x9450, 0x0110): 0x29}
+# G9N9N 等第三方固件会以 18D1:9451 枚举，按键仍走同一套 HID 接收链路。
+_GOOGLE_PNP_IDS = {(0x18D1, 0x9450), (0x18D1, 0x9451)}
 # The same verified firmware exposes declaration handles through WinRT, while
 # ATT notifications carry VALUE handles. These are not interchangeable. Never
 # guess "+1" for an unknown layout; open() has already enforced the PnP revision.
@@ -29,7 +31,7 @@ _PNP = re.compile(r"(?:dev_vid&[0-9a-f]{2}|vid_)([0-9a-f]{4})(?:_pid&|&pid_)([0-
 
 def supported_path(path):
     match = _PNP.search(path)
-    return bool(match and tuple(int(part, 16) for part in match.groups()[:2]) == (0x18D1, 0x9450))
+    return bool(match and tuple(int(part, 16) for part in match.groups()[:2]) in _GOOGLE_PNP_IDS)
 
 
 def input_handle(entity, *, enumerate_paths=None, resolve=None):

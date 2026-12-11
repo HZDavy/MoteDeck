@@ -84,7 +84,9 @@ HELPER_PROTOCOL_VERSION = 1
 # from rc003 to motedeck.
 # Generation 26 refreshes the digest after the Chromecast HID tap script
 # gained failure diagnostics and the GATT fallback.
-HELPER_GENERATION = 26
+# Generation 27 refreshes the digest after the Google HID family match
+# started accepting 18D1:9451 remotes.
+HELPER_GENERATION = 27
 TASK_CONTRACT_VERSION = 5
 MANIFEST_FILENAME = "helper-manifest.json"
 INJECTION_RESULT_FILENAME = "hid-injection-result.json"
