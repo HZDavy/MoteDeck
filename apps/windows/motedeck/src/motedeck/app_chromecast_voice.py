@@ -206,6 +206,9 @@ class ChromecastVoiceMixin:
                 press_delay_seconds=self._chromecast_voice_press_delay,
                 on_short_tap=self._chromecast_voice_short_tap,
                 inject_mode=self._chromecast_voice_inject_mode,
+                tap_edges=lambda: self._voice_slot_uses_tap_edges(
+                    self._active_voice_slot()
+                ),
                 needs_shortcut=self._chromecast_voice_needs_shortcut,
                 begin_asr_capture=self._begin_chromecast_openmexia_voice,
                 forward_asr_pcm=self._feed_chromecast_openmexia_pcm,

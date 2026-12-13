@@ -500,6 +500,27 @@ class TapEdgesTests(unittest.TestCase):
         backend.key_tap.assert_not_called()
         session._stop_hold_repeat_locked()
 
+    def test_tap_mode_uses_the_same_inject_mode_on_both_edges(self):
+        session, _ = make_session()
+        backend = mock.Mock()
+        with mock.patch.object(
+            shortcut.injection_backend, "backend_for", return_value=backend
+        ) as backend_for:
+            session.apply(
+                voice_controller.VoiceHostAction.KEY_DOWN,
+                inject_mode="winuhid",
+                tap_edges=True,
+            )
+            session.apply(
+                voice_controller.VoiceHostAction.KEY_UP,
+                tap_edges=True,
+            )
+        self.assertEqual(
+            backend_for.call_args_list,
+            [mock.call("winuhid"), mock.call("winuhid")],
+        )
+        self.assertIsNone(session.pending_inject_mode)
+
 
 class VoiceControllerTests(unittest.TestCase):
     def test_press_marks_the_session_active_until_reset(self):

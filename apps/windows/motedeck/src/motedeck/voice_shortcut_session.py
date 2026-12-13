@@ -137,14 +137,14 @@ class VoiceShortcutSession:
                 tap_edges=tap_edges,
             )
             if tap_edges:
-                # A complete tap leaves nothing physically down, so neither
-                # edge leaves an outstanding release behind.  The pending
-                # fields only ever survive when a tap's key-up could not be
-                # confirmed.
+                # A complete tap leaves nothing physically down, so no key-up
+                # is owed. Keep the backend until KEY_UP so the release tap
+                # uses the same injection backend (e.g. WinUHid) as the press.
                 self.pending_tokens = None
-                self.pending_backend = None
-                self.pending_inject_mode = None
                 self.active_backend = None
+                if action == voice_controller.VoiceHostAction.KEY_UP:
+                    self.pending_backend = None
+                    self.pending_inject_mode = None
             elif action == voice_controller.VoiceHostAction.KEY_DOWN:
                 self.active_backend = backend
                 self._start_hold_repeat_locked()
