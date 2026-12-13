@@ -4518,6 +4518,12 @@ class SettingsController(QObject):
                     "shortPressResend": bool(
                         entry.get("short_press_resend", False)
                     ),
+                    "triggerMode": config.voice_key_trigger_mode(self._config, slot),
+                    "triggerModeIndex": (
+                        1
+                        if config.voice_key_trigger_mode_taps(self._config, slot)
+                        else 0
+                    ),
                     "gainSteps": config.voice_key_gain_steps(self._config, slot),
                     "gainAuto": config.voice_key_gain_auto(self._config, slot),
                     "tsfSwitch": config.voice_key_tsf_switch(self._config, slot),
@@ -4547,6 +4553,17 @@ class SettingsController(QObject):
         lambda self: ["遥控器麦克风", "本机麦克风"],
         constant=True,
     )
+
+    @Slot(int, int)
+    def setVoiceKeyConfigTriggerModeIndex(self, slot: int, index: int) -> None:
+        mode = (
+            config.VOICE_TRIGGER_MODE_TAP
+            if int(index) == 1
+            else config.VOICE_TRIGGER_MODE_HOLD
+        )
+        self._save_voice_config_data(
+            config.set_voice_key_config_trigger_mode(self._config, slot, mode)
+        )
 
     @Slot(result=bool)
     def canAddVoiceKeyConfig(self) -> bool:

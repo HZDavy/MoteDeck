@@ -569,7 +569,7 @@ Item {
         preferredWidth: 880
         title: qsTr("语音键配置")
         titleNote: qsTr("可调整顺序、单独停用；插件提供的语音键只能改名")
-        helpText: qsTr("录音增益：为当前语音键设置录音增益，仅对当前语音键生效，不同语音键需分别设置。\n\n延迟发送：延迟0.18s触发，用于屏蔽部分输入法（如chatterfly）的短按触发，以实现短按切换模式；可以直接在输入法设置中取消短按触发的输入法（豆包输入法等），无需开启此项。\n\nTSF 切换：按下这条语音键前先切换到所选输入法，用于必须成为当前 TSF 才响应语音的输入法；如果能在输入法自己的设置里把语音设为全局触发，则不需要开启此项。")
+        helpText: qsTr("录音增益：为当前语音键设置录音增益，仅对当前语音键生效，不同语音键需分别设置。\n\n触发方式：按住＝按下遥控器键时按住快捷键、松开时抬起（默认，和原版一致）；点按＝按下和松开各发送一次完整快捷键，适合只认点按的输入法。\n\n延迟发送：延迟0.18s触发，用于屏蔽部分输入法（如chatterfly）的短按触发，以实现短按切换模式；可以直接在输入法设置中取消短按触发的输入法（豆包输入法等），无需开启此项。\n\nTSF 切换：按下这条语音键前先切换到所选输入法，用于必须成为当前 TSF 才响应语音的输入法；如果能在输入法自己的设置里把语音设为全局触发，则不需要开启此项。")
         closeButtonObjectName: "voiceKeyManagerCloseButton"
         dismissalEnabled: !root.configurationWriteBusy
 
@@ -621,6 +621,9 @@ Item {
                                 String(modelData.plugin || "") === "openmexia"
                             readonly property bool shortPressResend:
                                 modelData.shortPressResend === true
+                            // 点按模式：按下和松开各重放一次完整快捷键。
+                            readonly property bool triggerTaps:
+                                Number(modelData.triggerModeIndex || 0) === 1
                             readonly property bool tsfSwitch:
                                 modelData.tsfSwitch === true
                             // 拖动时整行跟着指针走，松手后由后端重排列表。
@@ -950,6 +953,55 @@ Item {
                                             horizontalAlignment: Text.AlignHCenter
                                             verticalAlignment: Text.AlignVCenter
                                             color: keyCard.shortPressResend
+                                                ? root.tokens.accentText
+                                                : root.tokens.textSecondary
+                                            font.family: root.tokens.fontFamily
+                                            font.pixelSize: root.tokens.fontSizeTiny
+                                            font.weight: Font.Medium
+                                        }
+                                    }
+
+                                    // 触发方式：按住=按下即按住快捷键、松开才抬起（默认）；
+                                    // 点按=按下和松开各重放一次完整快捷键，适合只认点按
+                                    // 的输入法。插件键的快捷键由插件接管，固定按住。
+                                    CompactButton {
+                                        objectName: "voiceKeyTriggerModeButton"
+                                        tokens: root.tokens
+                                        // 固定小方块：激活与否尺寸不变，整行不会位移。
+                                        implicitWidth: 32
+                                        Layout.preferredWidth: 32
+                                        compactMinimumWidth: 32
+                                        leftPadding: 4
+                                        rightPadding: 4
+                                        // 插件键不可改触发方式；保留占位，其它行对齐。
+                                        opacity: keyCard.pluginLocked ? 0 : 1
+                                        flat: !keyCard.triggerTaps
+                                        highlighted: keyCard.triggerTaps
+                                        enabled: !keyCard.pluginLocked
+                                            && !root.configurationWriteBusy
+                                            && !root.voiceHotkeyBusy
+                                        Accessible.name: keyCard.triggerTaps
+                                            ? qsTr("触发方式：点按")
+                                            : qsTr("触发方式：按住")
+                                        onClicked: SettingsController.setVoiceKeyConfigTriggerModeIndex(
+                                            keyCard.slot, keyCard.triggerTaps ? 0 : 1)
+
+                                        CompactToolTip {
+                                            tokens: root.tokens
+                                            active: keyTriggerModeHover.hovered
+                                            text: keyCard.triggerTaps
+                                                ? qsTr("点按：按下和松开各重放一次完整快捷键")
+                                                : qsTr("按住：按下遥控器键即按住快捷键，松开才抬起")
+                                        }
+                                        HoverHandler { id: keyTriggerModeHover }
+
+                                        // 两行两字排成小方块，尽量少占地儿。
+                                        contentItem: Label {
+                                            text: "触发\n方式"
+                                            textFormat: Text.PlainText
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            color: keyCard.triggerTaps
                                                 ? root.tokens.accentText
                                                 : root.tokens.textSecondary
                                             font.family: root.tokens.fontFamily
