@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import List
 from typing import Optional
 from . import bridge_runtime_status
@@ -46,6 +47,15 @@ _HID_TAP_REVERT_RESTART_DELAY_SECONDS = 1.0
 _HID_TAP_REVERT_RESTART_COOLDOWN_SECONDS = 30.0
 _HID_TAP_REVERT_RESTART_MAX_ATTEMPTS = 3
 _HID_TAP_REVERT_RESTART_WINDOW_SECONDS = 600.0
+
+# Issue #143: the voice-hotkey safety release already retries on its own timer
+# (0.1 s, 0.2 s, ... up to 2 s). Cleanup used to record a failure the instant
+# the first synchronous attempt raised, even when that timer released the key
+# 224 ms later; the recorded failure then ended the whole retry loop and the
+# remote service stopped. Wait this long for the same press ticket to be
+# confirmed released before failing closed.
+_VOICE_HOTKEY_CLEANUP_RELEASE_WAIT_SECONDS = 3.0
+_VOICE_HOTKEY_CLEANUP_RELEASE_POLL_SECONDS = 0.05
 
 
 class InputChannelsMixin:
@@ -2356,6 +2366,30 @@ class InputChannelsMixin:
                 + "; ".join(failures)
             )
 
+    async def _wait_for_voice_hotkey_safety_release(
+        self,
+        generation: Optional[int],
+    ) -> bool:
+        """Wait briefly for the safety-release timer to confirm one key-up.
+
+        Issue #143: a failed synchronous release is retried by the existing
+        backoff timer. Cleanup waits here without holding the shortcut lock so
+        that timer can inject, and only the exact press ticket that was
+        pending when cleanup started counts as success - an emptied
+        ``pending_tokens`` alone is never treated as proof.
+        """
+
+        if generation is None:
+            return False
+        deadline = time.monotonic() + _VOICE_HOTKEY_CLEANUP_RELEASE_WAIT_SECONDS
+        while True:
+            completed = self._voice_shortcut.release_completed_for(generation)
+            if completed is True:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(_VOICE_HOTKEY_CLEANUP_RELEASE_POLL_SECONDS)
+
     async def _cleanup_once(self) -> None:
         """Release one BLE/voice/audio attempt without stopping input."""
 
@@ -2367,6 +2401,8 @@ class InputChannelsMixin:
                 bridge_runtime_status.BridgeConnectionState.WAITING_FOR_DEVICE
             )
         failures: List[str] = []
+        voice_release_generation: Optional[int] = None
+        voice_release_deferred = False
         with self._voice_shortcut.lock:
             self._accept_ble_events = False
 
@@ -2387,12 +2423,17 @@ class InputChannelsMixin:
                 self._finish_voice_mic_gesture()
                 self._drop_voice_delayed_press_locked()
                 if self._voice_shortcut.pending_tokens is not None:
+                    voice_release_generation = (
+                        self._voice_shortcut.pending_hold_generation
+                    )
                     if self._voice_shortcut.release_pending():
                         self._voice_shortcut.controller.cancel_pending()
                     else:
-                        failures.append(
-                            "voice hotkey safety release did not fully deliver; state retained"
-                        )
+                        # The safety-release timer owns the retry. Do not record
+                        # a failure yet: the wait below lets that same attempt
+                        # land without either holding this lock or refreshing
+                        # the key ticket.
+                        voice_release_deferred = True
                 else:
                     reset_action = self._voice_shortcut.controller.reset()
                     if reset_action is not None and not self._voice_shortcut.apply(
@@ -2404,9 +2445,13 @@ class InputChannelsMixin:
                         # a held shortcut isn't recorded as released while it may
                         # still be physically down (XRBM-019 review round 1 P1 #4).
                         self._voice_shortcut.controller.restore_pending(reset_action)
-                        failures.append(
-                            "voice hotkey release did not fully deliver; state retained"
+                        # apply() schedules its own safety retry on an
+                        # unconfirmed release; give that same press ticket the
+                        # same chance as the pending-tokens path above.
+                        voice_release_generation = (
+                            self._voice_shortcut.pending_hold_generation
                         )
+                        voice_release_deferred = True
                 self._voice_focus_before = None
                 self._voice_focus_provider = ""
                 self._voice_focus_submit_method = ""
@@ -2417,6 +2462,19 @@ class InputChannelsMixin:
         except Exception:
             self._logger.exception("cleanup: releasing the voice hotkey failed")
             failures.append("voice hotkey cleanup failed; state retained")
+
+        if voice_release_deferred:
+            if (
+                not getattr(self._supervisor, "stopping", False)
+                and await self._wait_for_voice_hotkey_safety_release(
+                    voice_release_generation
+                )
+            ):
+                self._voice_shortcut.controller.cancel_pending()
+            else:
+                failures.append(
+                    "voice hotkey safety release did not fully deliver; state retained"
+                )
 
         if not self._release_pending_button_inputs():
             failures.append(

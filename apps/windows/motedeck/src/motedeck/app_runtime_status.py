@@ -16,6 +16,13 @@ from .app_constants import (
     _RUNTIME_STATUS_HEARTBEAT_SECONDS,
 )
 
+# Issue #144: a selected remote that resumes HID/Raw Input or delivers a real
+# button is awake, so waiting out a 60 s GATT backoff is pointless. Bursts of
+# signals are merged into at most one wake per this interval; the supervisor
+# still owns the single serial connect attempt.
+_DEVICE_INPUT_RETRY_WAKE_DEBOUNCE_SECONDS = 1.0
+_DEVICE_INPUT_READY_STATES = frozenset({"ready"})
+
 
 class RuntimeStatusMixin:
     """Runtime status publishing and bridge status diagnostics methods of RC003App."""
@@ -132,16 +139,27 @@ class RuntimeStatusMixin:
         hid_tap_state: Optional[str] = None,
         voice_key_physicalizer_state: Optional[str] = None,
     ) -> None:
+        became_ready = False
         with self._runtime_status_lock:
             if raw_input_state is not None:
-                self._runtime_raw_input_state = str(raw_input_state)
+                resolved = str(raw_input_state)
+                became_ready = (
+                    became_ready or resolved in _DEVICE_INPUT_READY_STATES
+                )
+                self._runtime_raw_input_state = resolved
             if hid_tap_state is not None:
-                self._runtime_hid_tap_state = str(hid_tap_state)
+                resolved = str(hid_tap_state)
+                became_ready = (
+                    became_ready or resolved in _DEVICE_INPUT_READY_STATES
+                )
+                self._runtime_hid_tap_state = resolved
             if voice_key_physicalizer_state is not None:
                 self._runtime_voice_key_physicalizer_state = str(
                     voice_key_physicalizer_state
                 )
         self._publish_runtime_status()
+        if became_ready:
+            self._wake_connection_retry_for_device_input("input_ready")
 
     def _set_runtime_voice_active(self, active: bool) -> None:
         active = bool(active)
@@ -251,6 +269,42 @@ class RuntimeStatusMixin:
             return None
         return voice_playback_session_windows.prepare_playback_mute_guard(name)
 
+    def _wake_connection_retry_for_device_input(self, source: str) -> None:
+        """Wake a GATT retry backoff after the remote proves it is awake.
+
+        Only the backoff wait is woken; a live session is never rebuilt and no
+        parallel connect attempt is started (the supervisor's loop stays the
+        single owner of connect/cleanup). Repeated ready/button signals inside
+        the debounce window collapse into one wake.
+        """
+
+        if getattr(self, "_chromecast_real", False):
+            return
+        # Before the first attempt there is no backoff to wake.
+        if int(getattr(self._supervisor, "attempt_count", 0)) <= 0:
+            return
+        with self._runtime_status_lock:
+            if (
+                self._runtime_connection_state
+                is bridge_runtime_status.BridgeConnectionState.CONNECTED
+            ):
+                return
+            now_monotonic = time.monotonic()
+            if (
+                now_monotonic - self._runtime_device_input_wake_monotonic
+                < _DEVICE_INPUT_RETRY_WAKE_DEBOUNCE_SECONDS
+            ):
+                return
+            self._runtime_device_input_wake_monotonic = now_monotonic
+        request_retry_now = getattr(self._supervisor, "request_retry_now", None)
+        if not callable(request_retry_now):
+            return
+        self._logger.info(
+            "device input ready; waking connection retry backoff: source=%s",
+            source,
+        )
+        request_retry_now()
+
     def _record_runtime_button(self, event_source: str) -> None:
         now_wall = time.time()
         now_monotonic = time.monotonic()
@@ -261,6 +315,7 @@ class RuntimeStatusMixin:
                 return
             self._runtime_last_button_publish_monotonic = now_monotonic
         self._publish_runtime_status()
+        self._wake_connection_retry_for_device_input("button")
 
     def clear_runtime_status(self) -> None:
         try:

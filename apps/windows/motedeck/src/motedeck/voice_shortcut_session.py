@@ -49,6 +49,14 @@ class VoiceShortcutSession:
             hotkey.HotkeySpec.parse(hotkey_text) if str(hotkey_text).strip() else None
         )
         self.pending_tokens: Optional[Tuple[str, ...]] = None
+        # One ticket per accepted press.  Cleanup uses it to tell "this very
+        # hold was released by the safety retry" apart from "some later press
+        # cleared pending_tokens"; inferring success from an empty
+        # pending_tokens let an unrelated state change wake the retry loop
+        # while the real key might still be down (issue #143).
+        self.hold_generation = 0
+        self.pending_hold_generation: Optional[int] = None
+        self.released_hold_generation: Optional[int] = None
         self.active_backend: Optional[str] = None
         self.pending_backend: Optional[str] = None
         # Injection backend the pending hold was started with.  The release has
@@ -125,6 +133,9 @@ class VoiceShortcutSession:
                 # playback (WeType) do so as soon as the hotkey arrives, and
                 # the guard only tracks sessions that are still unmuted.
                 self._prepare_mute_guard_locked()
+                self.hold_generation += 1
+                self.pending_hold_generation = self.hold_generation
+                self.released_hold_generation = None
                 self.pending_tokens = tokens
                 self.pending_backend = backend
                 self.pending_inject_mode = inject_mode
@@ -136,6 +147,8 @@ class VoiceShortcutSession:
                 self._start_hold_repeat_locked()
                 self._start_mute_guard_polling_locked()
             if action == voice_controller.VoiceHostAction.KEY_UP:
+                self.released_hold_generation = self.pending_hold_generation
+                self.pending_hold_generation = None
                 self.pending_tokens = None
                 self.pending_backend = None
                 self.pending_inject_mode = None
@@ -146,6 +159,7 @@ class VoiceShortcutSession:
             self._stop_hold_repeat_locked()
             self._stop_mute_guard_locked()
             if action == voice_controller.VoiceHostAction.KEY_DOWN:
+                self.pending_hold_generation = None
                 self.pending_tokens = None
                 self.pending_backend = None
                 self.pending_inject_mode = None
@@ -167,6 +181,7 @@ class VoiceShortcutSession:
             self._stop_hold_repeat_locked()
             self._stop_mute_guard_locked()
             if action == voice_controller.VoiceHostAction.KEY_DOWN:
+                self.pending_hold_generation = None
                 self.pending_tokens = None
                 self.pending_backend = None
                 self.pending_inject_mode = None
@@ -200,6 +215,15 @@ class VoiceShortcutSession:
 
         self._stop_hold_repeat_locked()
         if not self.pending_tokens:
+            return
+        # A single-key hold (the common standalone right-Alt voice key) only
+        # needs the initial key-down and the final key-up: target apps track
+        # the hold from the key state, not from repeated down events. Skipping
+        # the re-send also keeps the per-edge acknowledgement wait out of the
+        # shared session lock, which audio frame delivery needs - a 1 s
+        # confirmation timeout there backed up PCM frames until the bounded
+        # playback queue overflowed and tore the BLE session down (issue #143).
+        if len(self.pending_tokens) == 1:
             return
         # WinUHid 的键盘报告表达的是"状态"而不是"事件"：要让宿主再看到一次
         # 按键，只能先松开再按下。这一记松开会被"按住说话"当成松手，语音刚
@@ -425,6 +449,8 @@ class VoiceShortcutSession:
             self.logger.exception("voice hotkey safety release failed")
             self.schedule_release_retry()
             return False
+        self.released_hold_generation = self.pending_hold_generation
+        self.pending_hold_generation = None
         self.pending_tokens = None
         self.pending_backend = None
         self.pending_inject_mode = None
@@ -433,3 +459,24 @@ class VoiceShortcutSession:
         self.logger.info("voice hotkey safety release completed")
         self.services.resume_tracking()
         return True
+
+    def release_completed_for(self, generation: Optional[int]) -> Optional[bool]:
+        """Whether that exact press ticket was confirmed released.
+
+        Returns ``None`` when another thread (the safety-release timer) is
+        currently injecting and holds the session lock, so a polling caller
+        can try again without blocking the event loop behind a 1 s native
+        acknowledgement wait.
+        """
+
+        if generation is None:
+            return False
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            return (
+                self.released_hold_generation == generation
+                and self.pending_hold_generation is None
+            )
+        finally:
+            self.lock.release()

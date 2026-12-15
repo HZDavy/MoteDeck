@@ -298,6 +298,15 @@ class CleanupFailureFailsClosedTests(unittest.TestCase):
 
 
 class StopBehaviorTests(unittest.TestCase):
+    def test_stopping_reports_a_stop_request_before_cleanup_waits(self):
+        async def scenario():
+            supervisor = ConnectionSupervisor(lambda: None, lambda: None)
+            self.assertFalse(supervisor.stopping)
+            await supervisor.stop()
+            self.assertTrue(supervisor.stopping)
+
+        _run(scenario())
+
     def test_stop_before_run_forever_starts_means_nothing_happens(self):
         recorder = _Recorder()
 

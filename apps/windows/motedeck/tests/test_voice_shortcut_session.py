@@ -210,6 +210,23 @@ class ReleasePendingTests(unittest.TestCase):
         timer.start.assert_called_once_with()
         services.resume_tracking.assert_not_called()
 
+    def test_release_completed_for_only_matches_the_same_press_ticket(self):
+        # Issue #143: cleanup must not infer success from pending_tokens being
+        # cleared by some other press; only the ticket it captured counts.
+        session, _ = make_session("ctrl+win")
+        with mock.patch.object(shortcut.win32_input, "send_voice_key_combo_down"):
+            session.apply(voice_controller.VoiceHostAction.KEY_DOWN)
+        generation = session.pending_hold_generation
+        self.assertIsNotNone(generation)
+        self.assertFalse(session.release_completed_for(generation))
+        self.assertFalse(session.release_completed_for(generation + 1))
+
+        with mock.patch.object(shortcut.win32_input, "send_voice_key_combo_up"):
+            session.apply(voice_controller.VoiceHostAction.KEY_UP)
+
+        self.assertTrue(session.release_completed_for(generation))
+        self.assertFalse(session.release_completed_for(generation + 1))
+
 
 class ReleaseRetryTests(unittest.TestCase):
     def test_schedule_release_retry_is_skipped_without_pending_tokens(self):
@@ -271,6 +288,22 @@ class HoldRepeatTests(unittest.TestCase):
     def _press(self, session):
         with mock.patch.object(shortcut.win32_input, "send_voice_key_combo_down"):
             self.assertTrue(session.apply(voice_controller.VoiceHostAction.KEY_DOWN))
+
+    def test_single_key_hold_does_not_start_typematic_repeat(self):
+        # Issue #143: the standalone right-Alt hold only needs one key-down and
+        # one key-up; the re-send wait must stay out of the shared lock.
+        session, _ = make_session("ralt")
+        session._repeat_initial_delay = 0.01
+        backend = mock.Mock()
+        backend.name = shortcut._VOICE_HOTKEY_BACKEND_MARKED
+        with mock.patch.object(
+            shortcut.injection_backend, "backend_for", return_value=backend
+        ):
+            self._press(session)
+            time.sleep(0.05)
+        self.assertIsNone(session.repeat_thread)
+        backend.key_repeat.assert_not_called()
+        session._stop_hold_repeat_locked()
 
     def test_one_long_lived_thread_repeats_for_the_whole_hold(self):
         session, _ = make_session()

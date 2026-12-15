@@ -7233,6 +7233,65 @@ class CleanupOwnershipTests(_AppWiringTestCase):
 
         release.assert_not_called()
 
+    def test_cleanup_waits_for_the_safety_release_timer_instead_of_stopping(self):
+        # Issue #143: the first release raises, the existing timer releases a
+        # moment later. Cleanup must let that exact press land instead of
+        # recording a failure that ends the reconnect loop.
+        self.app._voice_shortcut.timer_factory = threading.Timer
+        self.app._voice_shortcut.retry_delay = 0.05
+        with mock.patch.object(win32_input, "send_voice_key_combo_down"):
+            self.assertTrue(
+                self.app._voice_shortcut.apply(
+                    app_module.voice_controller.VoiceHostAction.KEY_DOWN
+                )
+            )
+        generation = self.app._voice_shortcut.pending_hold_generation
+        attempts = []
+
+        def release(tokens):
+            attempts.append(tokens)
+            if len(attempts) == 1:
+                raise win32_input.InputCleanupIncompleteError("not confirmed")
+
+        with mock.patch.object(
+            win32_input, "send_voice_key_combo_up", side_effect=release
+        ):
+            _run(self.app._cleanup_once())
+
+        self.assertGreaterEqual(len(attempts), 2)
+        self.assertIsNone(self.app._voice_shortcut.pending_tokens)
+        self.assertTrue(
+            self.app._voice_shortcut.release_completed_for(generation)
+        )
+
+    def test_cleanup_still_fails_closed_when_the_safety_release_never_lands(self):
+        self.app._voice_shortcut.timer_factory = threading.Timer
+        self.app._voice_shortcut.retry_delay = 0.02
+        with mock.patch.object(win32_input, "send_voice_key_combo_down"):
+            self.assertTrue(
+                self.app._voice_shortcut.apply(
+                    app_module.voice_controller.VoiceHostAction.KEY_DOWN
+                )
+            )
+        try:
+            with mock.patch.object(
+                win32_input,
+                "send_voice_key_combo_up",
+                side_effect=win32_input.InputCleanupIncompleteError("never"),
+            ), mock.patch.object(
+                app_input_channels,
+                "_VOICE_HOTKEY_CLEANUP_RELEASE_WAIT_SECONDS",
+                0.2,
+            ), self.assertRaises(app_module.CleanupIncompleteError) as ctx:
+                _run(self.app._cleanup_once())
+        finally:
+            with self.app._voice_shortcut.lock:
+                self.app._voice_shortcut.cancel_release_retry()
+                self.app._voice_shortcut.pending_tokens = None
+                self.app._voice_shortcut.pending_hold_generation = None
+
+        self.assertIn("voice hotkey safety release", str(ctx.exception))
+
     def test_successful_cleanup_applies_deferred_bindings_before_reconnect(self):
         pending = config.default_key_bindings()
         pending["bindings"]["mic"] = key_mapping.ButtonAction(
@@ -7425,6 +7484,59 @@ class CleanupOwnershipTests(_AppWiringTestCase):
         # owner remains untouched until RC003App.run_forever() exits.
         self.assertIs(self.app._hid_listener, hid)
         self.assertEqual(hid.stop_calls, 0)
+
+
+class DeviceInputRetryWakeTests(_AppWiringTestCase):
+    """Issue #144: HID/Raw Input readiness or a real button must wake a GATT
+    backoff without rebuilding a live session or starting a second attempt.
+    """
+
+    def _prepare_backoff(self):
+        self.app._supervisor.attempt_count = 1
+        self.app._runtime_connection_state = (
+            bridge_runtime_status.BridgeConnectionState.WAITING_FOR_DEVICE
+        )
+        self.app._runtime_device_input_wake_monotonic = 0.0
+        calls = []
+        self.app._supervisor.request_retry_now = lambda: calls.append(1)
+        return calls
+
+    def test_ready_input_and_buttons_wake_the_backoff_once_per_window(self):
+        calls = self._prepare_backoff()
+
+        self.app._set_runtime_input_state(raw_input_state="ready")
+        self.assertEqual(calls, [1])
+
+        # A burst of ready/button signals inside the debounce window collapses.
+        self.app._set_runtime_input_state(hid_tap_state="ready")
+        self.app._runtime_last_button_publish_monotonic = 0.0
+        self.app._record_runtime_button("hid_tap")
+        self.assertEqual(calls, [1])
+
+        self.app._runtime_device_input_wake_monotonic -= 2.0
+        self.app._runtime_last_button_publish_monotonic = 0.0
+        self.app._record_runtime_button("hid_tap")
+        self.assertEqual(calls, [1, 1])
+
+    def test_connected_session_is_never_woken(self):
+        calls = self._prepare_backoff()
+        self.app._runtime_connection_state = (
+            bridge_runtime_status.BridgeConnectionState.CONNECTED
+        )
+
+        self.app._set_runtime_input_state(raw_input_state="ready")
+        self.app._runtime_last_button_publish_monotonic = 0.0
+        self.app._record_runtime_button("hid_tap")
+
+        self.assertEqual(calls, [])
+
+    def test_ready_input_before_the_first_attempt_has_no_backoff_to_wake(self):
+        calls = self._prepare_backoff()
+        self.app._supervisor.attempt_count = 0
+
+        self.app._set_runtime_input_state(raw_input_state="ready")
+
+        self.assertEqual(calls, [])
 
 
 class StartHidListenerOwnershipTests(_AppWiringTestCase):

@@ -1,0 +1,558 @@
+diff --git a/apps/windows/motedeck/src/motedeck/app.py b/apps/windows/motedeck/src/motedeck/app.py
+index e61ea38..d9a76fa 100644
+--- a/apps/windows/motedeck/src/motedeck/app.py
++++ b/apps/windows/motedeck/src/motedeck/app.py
+@@ -306,6 +306,7 @@ class RC003App(
+         # 连上后读到的 GATT 型号串（0x2A24），只用于界面区分 2 / 2 Pro。
+         self._runtime_remote_model = ""
+         self._runtime_last_button_publish_monotonic = 0.0
++        self._runtime_device_input_wake_monotonic = 0.0
+         self._logger.info(
+             "startup: app identity: version=%s runtime=%s package=%s",
+             self._runtime_identity.app_version,
+diff --git a/apps/windows/motedeck/src/motedeck/app_input_channels.py b/apps/windows/motedeck/src/motedeck/app_input_channels.py
+index cfb0ba0..4dbae12 100644
+--- a/apps/windows/motedeck/src/motedeck/app_input_channels.py
++++ b/apps/windows/motedeck/src/motedeck/app_input_channels.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import asyncio
+ from typing import List
+ from typing import Optional
+ from . import bridge_runtime_status
+@@ -47,6 +48,15 @@ _HID_TAP_REVERT_RESTART_COOLDOWN_SECONDS = 30.0
+ _HID_TAP_REVERT_RESTART_MAX_ATTEMPTS = 3
+ _HID_TAP_REVERT_RESTART_WINDOW_SECONDS = 600.0
+ 
++# Issue #143: the voice-hotkey safety release already retries on its own timer
++# (0.1 s, 0.2 s, ... up to 2 s). Cleanup used to record a failure the instant
++# the first synchronous attempt raised, even when that timer released the key
++# 224 ms later; the recorded failure then ended the whole retry loop and the
++# remote service stopped. Wait this long for the same press ticket to be
++# confirmed released before failing closed.
++_VOICE_HOTKEY_CLEANUP_RELEASE_WAIT_SECONDS = 3.0
++_VOICE_HOTKEY_CLEANUP_RELEASE_POLL_SECONDS = 0.05
++
+ 
+ class InputChannelsMixin:
+     """Raw input channel startup/shutdown, BLE session wiring and input fallback methods of RC003App."""
+@@ -2356,6 +2366,30 @@ class InputChannelsMixin:
+                 + "; ".join(failures)
+             )
+ 
++    async def _wait_for_voice_hotkey_safety_release(
++        self,
++        generation: Optional[int],
++    ) -> bool:
++        """Wait briefly for the safety-release timer to confirm one key-up.
++
++        Issue #143: a failed synchronous release is retried by the existing
++        backoff timer. Cleanup waits here without holding the shortcut lock so
++        that timer can inject, and only the exact press ticket that was
++        pending when cleanup started counts as success - an emptied
++        ``pending_tokens`` alone is never treated as proof.
++        """
++
++        if generation is None:
++            return False
++        deadline = time.monotonic() + _VOICE_HOTKEY_CLEANUP_RELEASE_WAIT_SECONDS
++        while True:
++            completed = self._voice_shortcut.release_completed_for(generation)
++            if completed is True:
++                return True
++            if time.monotonic() >= deadline:
++                return False
++            await asyncio.sleep(_VOICE_HOTKEY_CLEANUP_RELEASE_POLL_SECONDS)
++
+     async def _cleanup_once(self) -> None:
+         """Release one BLE/voice/audio attempt without stopping input."""
+ 
+@@ -2367,6 +2401,8 @@ class InputChannelsMixin:
+                 bridge_runtime_status.BridgeConnectionState.WAITING_FOR_DEVICE
+             )
+         failures: List[str] = []
++        voice_release_generation: Optional[int] = None
++        voice_release_deferred = False
+         with self._voice_shortcut.lock:
+             self._accept_ble_events = False
+ 
+@@ -2387,12 +2423,17 @@ class InputChannelsMixin:
+                 self._finish_voice_mic_gesture()
+                 self._drop_voice_delayed_press_locked()
+                 if self._voice_shortcut.pending_tokens is not None:
++                    voice_release_generation = (
++                        self._voice_shortcut.pending_hold_generation
++                    )
+                     if self._voice_shortcut.release_pending():
+                         self._voice_shortcut.controller.cancel_pending()
+                     else:
+-                        failures.append(
+-                            "voice hotkey safety release did not fully deliver; state retained"
+-                        )
++                        # The safety-release timer owns the retry. Do not record
++                        # a failure yet: the wait below lets that same attempt
++                        # land without either holding this lock or refreshing
++                        # the key ticket.
++                        voice_release_deferred = True
+                 else:
+                     reset_action = self._voice_shortcut.controller.reset()
+                     if reset_action is not None and not self._voice_shortcut.apply(
+@@ -2404,9 +2445,13 @@ class InputChannelsMixin:
+                         # a held shortcut isn't recorded as released while it may
+                         # still be physically down (XRBM-019 review round 1 P1 #4).
+                         self._voice_shortcut.controller.restore_pending(reset_action)
+-                        failures.append(
+-                            "voice hotkey release did not fully deliver; state retained"
++                        # apply() schedules its own safety retry on an
++                        # unconfirmed release; give that same press ticket the
++                        # same chance as the pending-tokens path above.
++                        voice_release_generation = (
++                            self._voice_shortcut.pending_hold_generation
+                         )
++                        voice_release_deferred = True
+                 self._voice_focus_before = None
+                 self._voice_focus_provider = ""
+                 self._voice_focus_submit_method = ""
+@@ -2418,6 +2463,19 @@ class InputChannelsMixin:
+             self._logger.exception("cleanup: releasing the voice hotkey failed")
+             failures.append("voice hotkey cleanup failed; state retained")
+ 
++        if voice_release_deferred:
++            if (
++                not getattr(self._supervisor, "stopping", False)
++                and await self._wait_for_voice_hotkey_safety_release(
++                    voice_release_generation
++                )
++            ):
++                self._voice_shortcut.controller.cancel_pending()
++            else:
++                failures.append(
++                    "voice hotkey safety release did not fully deliver; state retained"
++                )
++
+         if not self._release_pending_button_inputs():
+             failures.append(
+                 "ordinary button input safety release did not fully deliver; "
+diff --git a/apps/windows/motedeck/src/motedeck/app_runtime_status.py b/apps/windows/motedeck/src/motedeck/app_runtime_status.py
+index dab5c44..9d0c25e 100644
+--- a/apps/windows/motedeck/src/motedeck/app_runtime_status.py
++++ b/apps/windows/motedeck/src/motedeck/app_runtime_status.py
+@@ -16,6 +16,13 @@ from .app_constants import (
+     _RUNTIME_STATUS_HEARTBEAT_SECONDS,
+ )
+ 
++# Issue #144: a selected remote that resumes HID/Raw Input or delivers a real
++# button is awake, so waiting out a 60 s GATT backoff is pointless. Bursts of
++# signals are merged into at most one wake per this interval; the supervisor
++# still owns the single serial connect attempt.
++_DEVICE_INPUT_RETRY_WAKE_DEBOUNCE_SECONDS = 1.0
++_DEVICE_INPUT_READY_STATES = frozenset({"ready"})
++
+ 
+ class RuntimeStatusMixin:
+     """Runtime status publishing and bridge status diagnostics methods of RC003App."""
+@@ -132,16 +139,27 @@ class RuntimeStatusMixin:
+         hid_tap_state: Optional[str] = None,
+         voice_key_physicalizer_state: Optional[str] = None,
+     ) -> None:
++        became_ready = False
+         with self._runtime_status_lock:
+             if raw_input_state is not None:
+-                self._runtime_raw_input_state = str(raw_input_state)
++                resolved = str(raw_input_state)
++                became_ready = (
++                    became_ready or resolved in _DEVICE_INPUT_READY_STATES
++                )
++                self._runtime_raw_input_state = resolved
+             if hid_tap_state is not None:
+-                self._runtime_hid_tap_state = str(hid_tap_state)
++                resolved = str(hid_tap_state)
++                became_ready = (
++                    became_ready or resolved in _DEVICE_INPUT_READY_STATES
++                )
++                self._runtime_hid_tap_state = resolved
+             if voice_key_physicalizer_state is not None:
+                 self._runtime_voice_key_physicalizer_state = str(
+                     voice_key_physicalizer_state
+                 )
+         self._publish_runtime_status()
++        if became_ready:
++            self._wake_connection_retry_for_device_input("input_ready")
+ 
+     def _set_runtime_voice_active(self, active: bool) -> None:
+         active = bool(active)
+@@ -251,6 +269,42 @@ class RuntimeStatusMixin:
+             return None
+         return voice_playback_session_windows.prepare_playback_mute_guard(name)
+ 
++    def _wake_connection_retry_for_device_input(self, source: str) -> None:
++        """Wake a GATT retry backoff after the remote proves it is awake.
++
++        Only the backoff wait is woken; a live session is never rebuilt and no
++        parallel connect attempt is started (the supervisor's loop stays the
++        single owner of connect/cleanup). Repeated ready/button signals inside
++        the debounce window collapse into one wake.
++        """
++
++        if getattr(self, "_chromecast_real", False):
++            return
++        # Before the first attempt there is no backoff to wake.
++        if int(getattr(self._supervisor, "attempt_count", 0)) <= 0:
++            return
++        with self._runtime_status_lock:
++            if (
++                self._runtime_connection_state
++                is bridge_runtime_status.BridgeConnectionState.CONNECTED
++            ):
++                return
++            now_monotonic = time.monotonic()
++            if (
++                now_monotonic - self._runtime_device_input_wake_monotonic
++                < _DEVICE_INPUT_RETRY_WAKE_DEBOUNCE_SECONDS
++            ):
++                return
++            self._runtime_device_input_wake_monotonic = now_monotonic
++        request_retry_now = getattr(self._supervisor, "request_retry_now", None)
++        if not callable(request_retry_now):
++            return
++        self._logger.info(
++            "device input ready; waking connection retry backoff: source=%s",
++            source,
++        )
++        request_retry_now()
++
+     def _record_runtime_button(self, event_source: str) -> None:
+         now_wall = time.time()
+         now_monotonic = time.monotonic()
+@@ -261,6 +315,7 @@ class RuntimeStatusMixin:
+                 return
+             self._runtime_last_button_publish_monotonic = now_monotonic
+         self._publish_runtime_status()
++        self._wake_connection_retry_for_device_input("button")
+ 
+     def clear_runtime_status(self) -> None:
+         try:
+diff --git a/apps/windows/motedeck/src/motedeck/connection_supervisor.py b/apps/windows/motedeck/src/motedeck/connection_supervisor.py
+index ac387ae..fcd9419 100644
+--- a/apps/windows/motedeck/src/motedeck/connection_supervisor.py
++++ b/apps/windows/motedeck/src/motedeck/connection_supervisor.py
+@@ -98,6 +98,12 @@ class ConnectionSupervisor:
+         except RuntimeError:
+             return
+ 
++    @property
++    def stopping(self) -> bool:
++        """Whether stop() has begun; cleanup may skip waits that only help a retry."""
++
++        return self._stopping
++
+     async def _wait_before_retry(self, delay: float) -> None:
+         """Wait for the backoff or a user-requested immediate retry."""
+ 
+diff --git a/apps/windows/motedeck/src/motedeck/voice_shortcut_session.py b/apps/windows/motedeck/src/motedeck/voice_shortcut_session.py
+index 6c3b875..c7e04cc 100644
+--- a/apps/windows/motedeck/src/motedeck/voice_shortcut_session.py
++++ b/apps/windows/motedeck/src/motedeck/voice_shortcut_session.py
+@@ -49,6 +49,14 @@ class VoiceShortcutSession:
+             hotkey.HotkeySpec.parse(hotkey_text) if str(hotkey_text).strip() else None
+         )
+         self.pending_tokens: Optional[Tuple[str, ...]] = None
++        # One ticket per accepted press.  Cleanup uses it to tell "this very
++        # hold was released by the safety retry" apart from "some later press
++        # cleared pending_tokens"; inferring success from an empty
++        # pending_tokens let an unrelated state change wake the retry loop
++        # while the real key might still be down (issue #143).
++        self.hold_generation = 0
++        self.pending_hold_generation: Optional[int] = None
++        self.released_hold_generation: Optional[int] = None
+         self.active_backend: Optional[str] = None
+         self.pending_backend: Optional[str] = None
+         # Injection backend the pending hold was started with.  The release has
+@@ -125,6 +133,9 @@ class VoiceShortcutSession:
+                 # playback (WeType) do so as soon as the hotkey arrives, and
+                 # the guard only tracks sessions that are still unmuted.
+                 self._prepare_mute_guard_locked()
++                self.hold_generation += 1
++                self.pending_hold_generation = self.hold_generation
++                self.released_hold_generation = None
+                 self.pending_tokens = tokens
+                 self.pending_backend = backend
+                 self.pending_inject_mode = inject_mode
+@@ -136,6 +147,8 @@ class VoiceShortcutSession:
+                 self._start_hold_repeat_locked()
+                 self._start_mute_guard_polling_locked()
+             if action == voice_controller.VoiceHostAction.KEY_UP:
++                self.released_hold_generation = self.pending_hold_generation
++                self.pending_hold_generation = None
+                 self.pending_tokens = None
+                 self.pending_backend = None
+                 self.pending_inject_mode = None
+@@ -146,6 +159,7 @@ class VoiceShortcutSession:
+             self._stop_hold_repeat_locked()
+             self._stop_mute_guard_locked()
+             if action == voice_controller.VoiceHostAction.KEY_DOWN:
++                self.pending_hold_generation = None
+                 self.pending_tokens = None
+                 self.pending_backend = None
+                 self.pending_inject_mode = None
+@@ -167,6 +181,7 @@ class VoiceShortcutSession:
+             self._stop_hold_repeat_locked()
+             self._stop_mute_guard_locked()
+             if action == voice_controller.VoiceHostAction.KEY_DOWN:
++                self.pending_hold_generation = None
+                 self.pending_tokens = None
+                 self.pending_backend = None
+                 self.pending_inject_mode = None
+@@ -201,6 +216,15 @@ class VoiceShortcutSession:
+         self._stop_hold_repeat_locked()
+         if not self.pending_tokens:
+             return
++        # A single-key hold (the common standalone right-Alt voice key) only
++        # needs the initial key-down and the final key-up: target apps track
++        # the hold from the key state, not from repeated down events. Skipping
++        # the re-send also keeps the per-edge acknowledgement wait out of the
++        # shared session lock, which audio frame delivery needs - a 1 s
++        # confirmation timeout there backed up PCM frames until the bounded
++        # playback queue overflowed and tore the BLE session down (issue #143).
++        if len(self.pending_tokens) == 1:
++            return
+         # WinUHid 的键盘报告表达的是"状态"而不是"事件"：要让宿主再看到一次
+         # 按键，只能先松开再按下。这一记松开会被"按住说话"当成松手，语音刚
+         # 激活就结束（表现为长按后闪一下又退出）。按住说话只认按下/松开两个
+@@ -425,6 +449,8 @@ class VoiceShortcutSession:
+             self.logger.exception("voice hotkey safety release failed")
+             self.schedule_release_retry()
+             return False
++        self.released_hold_generation = self.pending_hold_generation
++        self.pending_hold_generation = None
+         self.pending_tokens = None
+         self.pending_backend = None
+         self.pending_inject_mode = None
+@@ -433,3 +459,24 @@ class VoiceShortcutSession:
+         self.logger.info("voice hotkey safety release completed")
+         self.services.resume_tracking()
+         return True
++
++    def release_completed_for(self, generation: Optional[int]) -> Optional[bool]:
++        """Whether that exact press ticket was confirmed released.
++
++        Returns ``None`` when another thread (the safety-release timer) is
++        currently injecting and holds the session lock, so a polling caller
++        can try again without blocking the event loop behind a 1 s native
++        acknowledgement wait.
++        """
++
++        if generation is None:
++            return False
++        if not self.lock.acquire(blocking=False):
++            return None
++        try:
++            return (
++                self.released_hold_generation == generation
++                and self.pending_hold_generation is None
++            )
++        finally:
++            self.lock.release()
+diff --git a/apps/windows/motedeck/tests/test_app_wiring.py b/apps/windows/motedeck/tests/test_app_wiring.py
+index 5907aa3..fb2c416 100644
+--- a/apps/windows/motedeck/tests/test_app_wiring.py
++++ b/apps/windows/motedeck/tests/test_app_wiring.py
+@@ -7233,6 +7233,65 @@ class CleanupOwnershipTests(_AppWiringTestCase):
+ 
+         release.assert_not_called()
+ 
++    def test_cleanup_waits_for_the_safety_release_timer_instead_of_stopping(self):
++        # Issue #143: the first release raises, the existing timer releases a
++        # moment later. Cleanup must let that exact press land instead of
++        # recording a failure that ends the reconnect loop.
++        self.app._voice_shortcut.timer_factory = threading.Timer
++        self.app._voice_shortcut.retry_delay = 0.05
++        with mock.patch.object(win32_input, "send_voice_key_combo_down"):
++            self.assertTrue(
++                self.app._voice_shortcut.apply(
++                    app_module.voice_controller.VoiceHostAction.KEY_DOWN
++                )
++            )
++        generation = self.app._voice_shortcut.pending_hold_generation
++        attempts = []
++
++        def release(tokens):
++            attempts.append(tokens)
++            if len(attempts) == 1:
++                raise win32_input.InputCleanupIncompleteError("not confirmed")
++
++        with mock.patch.object(
++            win32_input, "send_voice_key_combo_up", side_effect=release
++        ):
++            _run(self.app._cleanup_once())
++
++        self.assertGreaterEqual(len(attempts), 2)
++        self.assertIsNone(self.app._voice_shortcut.pending_tokens)
++        self.assertTrue(
++            self.app._voice_shortcut.release_completed_for(generation)
++        )
++
++    def test_cleanup_still_fails_closed_when_the_safety_release_never_lands(self):
++        self.app._voice_shortcut.timer_factory = threading.Timer
++        self.app._voice_shortcut.retry_delay = 0.02
++        with mock.patch.object(win32_input, "send_voice_key_combo_down"):
++            self.assertTrue(
++                self.app._voice_shortcut.apply(
++                    app_module.voice_controller.VoiceHostAction.KEY_DOWN
++                )
++            )
++        try:
++            with mock.patch.object(
++                win32_input,
++                "send_voice_key_combo_up",
++                side_effect=win32_input.InputCleanupIncompleteError("never"),
++            ), mock.patch.object(
++                app_input_channels,
++                "_VOICE_HOTKEY_CLEANUP_RELEASE_WAIT_SECONDS",
++                0.2,
++            ), self.assertRaises(app_module.CleanupIncompleteError) as ctx:
++                _run(self.app._cleanup_once())
++        finally:
++            with self.app._voice_shortcut.lock:
++                self.app._voice_shortcut.cancel_release_retry()
++                self.app._voice_shortcut.pending_tokens = None
++                self.app._voice_shortcut.pending_hold_generation = None
++
++        self.assertIn("voice hotkey safety release", str(ctx.exception))
++
+     def test_successful_cleanup_applies_deferred_bindings_before_reconnect(self):
+         pending = config.default_key_bindings()
+         pending["bindings"]["mic"] = key_mapping.ButtonAction(
+@@ -7427,6 +7486,59 @@ class CleanupOwnershipTests(_AppWiringTestCase):
+         self.assertEqual(hid.stop_calls, 0)
+ 
+ 
++class DeviceInputRetryWakeTests(_AppWiringTestCase):
++    """Issue #144: HID/Raw Input readiness or a real button must wake a GATT
++    backoff without rebuilding a live session or starting a second attempt.
++    """
++
++    def _prepare_backoff(self):
++        self.app._supervisor.attempt_count = 1
++        self.app._runtime_connection_state = (
++            bridge_runtime_status.BridgeConnectionState.WAITING_FOR_DEVICE
++        )
++        self.app._runtime_device_input_wake_monotonic = 0.0
++        calls = []
++        self.app._supervisor.request_retry_now = lambda: calls.append(1)
++        return calls
++
++    def test_ready_input_and_buttons_wake_the_backoff_once_per_window(self):
++        calls = self._prepare_backoff()
++
++        self.app._set_runtime_input_state(raw_input_state="ready")
++        self.assertEqual(calls, [1])
++
++        # A burst of ready/button signals inside the debounce window collapses.
++        self.app._set_runtime_input_state(hid_tap_state="ready")
++        self.app._runtime_last_button_publish_monotonic = 0.0
++        self.app._record_runtime_button("hid_tap")
++        self.assertEqual(calls, [1])
++
++        self.app._runtime_device_input_wake_monotonic -= 2.0
++        self.app._runtime_last_button_publish_monotonic = 0.0
++        self.app._record_runtime_button("hid_tap")
++        self.assertEqual(calls, [1, 1])
++
++    def test_connected_session_is_never_woken(self):
++        calls = self._prepare_backoff()
++        self.app._runtime_connection_state = (
++            bridge_runtime_status.BridgeConnectionState.CONNECTED
++        )
++
++        self.app._set_runtime_input_state(raw_input_state="ready")
++        self.app._runtime_last_button_publish_monotonic = 0.0
++        self.app._record_runtime_button("hid_tap")
++
++        self.assertEqual(calls, [])
++
++    def test_ready_input_before_the_first_attempt_has_no_backoff_to_wake(self):
++        calls = self._prepare_backoff()
++        self.app._supervisor.attempt_count = 0
++
++        self.app._set_runtime_input_state(raw_input_state="ready")
++
++        self.assertEqual(calls, [])
++
++
+ class StartHidListenerOwnershipTests(_AppWiringTestCase):
+     """XRBM-019 review round 1 P1 #3: RawInputButtonListener intentionally
+     retains its thread/window when its own bounded failed-start cleanup
+diff --git a/apps/windows/motedeck/tests/test_connection_supervisor.py b/apps/windows/motedeck/tests/test_connection_supervisor.py
+index 26db272..afd8bcd 100644
+--- a/apps/windows/motedeck/tests/test_connection_supervisor.py
++++ b/apps/windows/motedeck/tests/test_connection_supervisor.py
+@@ -298,6 +298,15 @@ class CleanupFailureFailsClosedTests(unittest.TestCase):
+ 
+ 
+ class StopBehaviorTests(unittest.TestCase):
++    def test_stopping_reports_a_stop_request_before_cleanup_waits(self):
++        async def scenario():
++            supervisor = ConnectionSupervisor(lambda: None, lambda: None)
++            self.assertFalse(supervisor.stopping)
++            await supervisor.stop()
++            self.assertTrue(supervisor.stopping)
++
++        _run(scenario())
++
+     def test_stop_before_run_forever_starts_means_nothing_happens(self):
+         recorder = _Recorder()
+ 
+diff --git a/apps/windows/motedeck/tests/test_voice_shortcut_session.py b/apps/windows/motedeck/tests/test_voice_shortcut_session.py
+index 54db302..d3ef3b9 100644
+--- a/apps/windows/motedeck/tests/test_voice_shortcut_session.py
++++ b/apps/windows/motedeck/tests/test_voice_shortcut_session.py
+@@ -210,6 +210,23 @@ class ReleasePendingTests(unittest.TestCase):
+         timer.start.assert_called_once_with()
+         services.resume_tracking.assert_not_called()
+ 
++    def test_release_completed_for_only_matches_the_same_press_ticket(self):
++        # Issue #143: cleanup must not infer success from pending_tokens being
++        # cleared by some other press; only the ticket it captured counts.
++        session, _ = make_session("ctrl+win")
++        with mock.patch.object(shortcut.win32_input, "send_voice_key_combo_down"):
++            session.apply(voice_controller.VoiceHostAction.KEY_DOWN)
++        generation = session.pending_hold_generation
++        self.assertIsNotNone(generation)
++        self.assertFalse(session.release_completed_for(generation))
++        self.assertFalse(session.release_completed_for(generation + 1))
++
++        with mock.patch.object(shortcut.win32_input, "send_voice_key_combo_up"):
++            session.apply(voice_controller.VoiceHostAction.KEY_UP)
++
++        self.assertTrue(session.release_completed_for(generation))
++        self.assertFalse(session.release_completed_for(generation + 1))
++
+ 
+ class ReleaseRetryTests(unittest.TestCase):
+     def test_schedule_release_retry_is_skipped_without_pending_tokens(self):
+@@ -272,6 +289,22 @@ class HoldRepeatTests(unittest.TestCase):
+         with mock.patch.object(shortcut.win32_input, "send_voice_key_combo_down"):
+             self.assertTrue(session.apply(voice_controller.VoiceHostAction.KEY_DOWN))
+ 
++    def test_single_key_hold_does_not_start_typematic_repeat(self):
++        # Issue #143: the standalone right-Alt hold only needs one key-down and
++        # one key-up; the re-send wait must stay out of the shared lock.
++        session, _ = make_session("ralt")
++        session._repeat_initial_delay = 0.01
++        backend = mock.Mock()
++        backend.name = shortcut._VOICE_HOTKEY_BACKEND_MARKED
++        with mock.patch.object(
++            shortcut.injection_backend, "backend_for", return_value=backend
++        ):
++            self._press(session)
++            time.sleep(0.05)
++        self.assertIsNone(session.repeat_thread)
++        backend.key_repeat.assert_not_called()
++        session._stop_hold_repeat_locked()
++
+     def test_one_long_lived_thread_repeats_for_the_whole_hold(self):
+         session, _ = make_session()
+         session._repeat_initial_delay = 0.01

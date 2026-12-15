@@ -98,6 +98,12 @@ class ConnectionSupervisor:
         except RuntimeError:
             return
 
+    @property
+    def stopping(self) -> bool:
+        """Whether stop() has begun; cleanup may skip waits that only help a retry."""
+
+        return self._stopping
+
     async def _wait_before_retry(self, delay: float) -> None:
         """Wait for the backoff or a user-requested immediate retry."""
 
