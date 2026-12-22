@@ -287,6 +287,15 @@
       "contributions": [
         "bug"
       ]
+    },
+    {
+      "login": "adityaanikam",
+      "name": "Aditya Nikam",
+      "avatar_url": "https://avatars.githubusercontent.com/u/118399608?v=4",
+      "profile": "https://github.com/adityaanikam",
+      "contributions": [
+        "test"
+      ]
     }
   ],
   "commitType": "docs",
