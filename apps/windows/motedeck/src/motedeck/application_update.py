@@ -44,7 +44,7 @@ LICENSE_URL = f"https://github.com/{REPOSITORY_SLUG}/blob/main/LICENSE.md"
 
 NETWORK_TIMEOUT_SECONDS = 10.0
 # 发布说明图片走 raw.githubusercontent.com，部分代理节点首次取图要十几秒。
-RELEASE_IMAGE_TIMEOUT_SECONDS = 30.0
+RELEASE_IMAGE_TIMEOUT_SECONDS = 12.0
 MAX_RELEASES_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_RELEASE_COUNT = 50
 MAX_RELEASE_PAGES = 10
@@ -488,6 +488,27 @@ def release_image_light_url(url: str) -> str:
     )
 
 
+def _github_contents_url_for_raw_image(url: str) -> str:
+    """把本仓库的 raw 图片地址换成走 api.github.com 的等价地址，作为备用下载通道。"""
+    try:
+        parsed = urllib.parse.urlsplit(str(url))
+    except ValueError:
+        return ""
+    if (parsed.hostname or "").lower() != "raw.githubusercontent.com":
+        return ""
+    parts = [part for part in parsed.path.split("/") if part]
+    if len(parts) < 4:
+        return ""
+    owner, repository, branch = parts[0], parts[1], parts[2]
+    if f"{owner}/{repository}".lower() != REPOSITORY_SLUG.lower():
+        return ""
+    path = "/".join(parts[3:])
+    return (
+        f"https://api.github.com/repos/{owner}/{repository}/contents/{path}"
+        f"?ref={urllib.parse.quote(branch)}"
+    )
+
+
 def fetch_release_image(
     url: str,
     cache_directory: Path,
@@ -513,26 +534,27 @@ def fetch_release_image(
         for existing in cache_directory.glob(f"{digest}.*"):
             if existing.is_file() and existing.stat().st_size > 0:
                 return existing
-        data = None
-        for attempt in range(3):
-            try:
-                data = _fetch_bytes(
-                    url,
-                    accept="image/*",
-                    allowed_final_hosts=RELEASE_IMAGE_HOSTS,
-                    maximum_bytes=MAX_RELEASE_IMAGE_BYTES,
-                    opener=opener,
-                    timeout=timeout,
-                )
-                break
-            except ApplicationUpdateError as exc:
-                if exc.code in {"unsafe_url", "source_unavailable", "rate_limited"}:
-                    raise
-                if attempt == 2:
-                    raise
-                time.sleep(0.6)
-        if data is None:
-            return None
+        try:
+            data = _fetch_bytes(
+                url,
+                accept="image/*",
+                allowed_final_hosts=RELEASE_IMAGE_HOSTS,
+                maximum_bytes=MAX_RELEASE_IMAGE_BYTES,
+                opener=opener,
+                timeout=timeout,
+            )
+        except ApplicationUpdateError as exc:
+            api_url = _github_contents_url_for_raw_image(url)
+            if exc.code in {"unsafe_url", "source_unavailable", "rate_limited"} or not api_url:
+                raise
+            data = _fetch_bytes(
+                api_url,
+                accept="application/vnd.github.raw",
+                allowed_final_hosts=frozenset({"api.github.com"}),
+                maximum_bytes=MAX_RELEASE_IMAGE_BYTES,
+                opener=opener,
+                timeout=timeout,
+            )
         extension = _image_extension(data)
         if extension is None:
             return None
