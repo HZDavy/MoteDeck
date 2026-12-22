@@ -97,6 +97,46 @@ class WindowChromeWindowsTests(unittest.TestCase):
         )
         self.assertFalse(touched)
 
+    def test_window_scale_uses_current_monitor_dpi(self) -> None:
+        class DpiWindow:
+            def devicePixelRatio(self) -> float:
+                return 1.0
+
+        window = DpiWindow()
+        self.assertEqual(
+            window_chrome_windows._resolve_window_scale(
+                window, 4321, lambda _hwnd: 96
+            ),
+            1.0,
+        )
+        self.assertEqual(
+            window_chrome_windows._resolve_window_scale(
+                window, 4321, lambda _hwnd: 144
+            ),
+            1.5,
+        )
+
+    def test_window_scale_falls_back_when_dpi_query_fails(self) -> None:
+        class DpiWindow:
+            def devicePixelRatio(self) -> float:
+                return 1.25
+
+        window = DpiWindow()
+
+        def failing_dpi(_hwnd):
+            raise OSError("not available")
+
+        self.assertEqual(
+            window_chrome_windows._resolve_window_scale(
+                window, 4321, failing_dpi
+            ),
+            1.25,
+        )
+        self.assertEqual(
+            window_chrome_windows._resolve_window_scale(window, 4321, None),
+            1.25,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

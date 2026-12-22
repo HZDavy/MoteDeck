@@ -120,6 +120,26 @@ _HTBOTTOMRIGHT = 17
 _filters: list = []
 
 
+def _resolve_window_scale(
+    window: object,
+    hwnd: object,
+    get_dpi_for_window: Optional[Callable[..., int]] = None,
+) -> float:
+    """当前窗口所在显示器的缩放比例，跨不同 DPI 显示器移动时要实时计算。"""
+
+    if get_dpi_for_window is not None:
+        try:
+            dpi = int(get_dpi_for_window(hwnd))
+        except (OSError, TypeError, ValueError):
+            dpi = 0
+        if dpi > 0:
+            return max(1.0, dpi / 96.0)
+    try:
+        return max(1.0, float(window.devicePixelRatio()))  # type: ignore[attr-defined]
+    except (AttributeError, TypeError, ValueError):
+        return 1.0
+
+
 class _MONITORINFO(ctypes.Structure):
     _fields_ = [
         ("cbSize", wintypes.DWORD),
@@ -370,11 +390,15 @@ def install_frameless_window(
             ctypes.c_uint,
         )
         hwnd = wintypes.HWND(int(window.winId()))  # type: ignore[attr-defined]
-        scale = max(1.0, float(window.devicePixelRatio()))  # type: ignore[attr-defined]
+        get_dpi_for_window = getattr(user32, "GetDpiForWindow", None)
+        if get_dpi_for_window is not None:
+            get_dpi_for_window.argtypes = (wintypes.HWND,)
+            get_dpi_for_window.restype = wintypes.UINT
     except (AttributeError, OSError, RuntimeError, TypeError, ValueError, ImportError):
         return False
 
-    border_px = max(4, int(round(6 * scale)))
+    def _current_scale() -> float:
+        return _resolve_window_scale(window, hwnd, get_dpi_for_window)
 
     class _CaptionFilter(QAbstractNativeEventFilter):
         def nativeEventFilter(self, event_type, message):  # noqa: N802
@@ -423,6 +447,7 @@ def install_frameless_window(
             """Qt 的最小尺寸依赖这条消息，自行接手后要补回去。"""
 
             bounds = _MINMAXINFO.from_address(int(lparam))
+            scale = _current_scale()
             min_w = int(round(window.minimumWidth() * scale))  # type: ignore[attr-defined]
             min_h = int(round(window.minimumHeight() * scale))  # type: ignore[attr-defined]
             bounds.ptMinTrackSize.x = max(bounds.ptMinTrackSize.x, min_w)
@@ -438,7 +463,7 @@ def install_frameless_window(
             y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
             rect = wintypes.RECT()
             user32.GetWindowRect(handle, ctypes.byref(rect))
-            border = border_px
+            border = max(4, int(round(6 * _current_scale())))
             left = x - rect.left < border
             right = rect.right - x < border
             top = y - rect.top < border
