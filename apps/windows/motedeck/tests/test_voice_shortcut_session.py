@@ -210,6 +210,25 @@ class ReleasePendingTests(unittest.TestCase):
         timer.start.assert_called_once_with()
         services.resume_tracking.assert_not_called()
 
+    def test_release_confirmed_only_for_the_same_hold(self):
+        session, _ = make_session("ralt")
+        with mock.patch.object(shortcut.win32_input, "send_voice_key_combo_down"):
+            session.apply(voice_controller.VoiceHostAction.KEY_DOWN)
+        generation = session.pending_release_generation()
+        self.assertIsNotNone(generation)
+        with mock.patch.object(shortcut.win32_input, "send_voice_key_combo_up"):
+            self.assertTrue(session.release_pending())
+        self.assertTrue(session.release_confirmed(generation))
+        self.assertFalse(session.release_confirmed(generation + 1))
+
+    def test_release_confirmation_is_not_inferred_from_cleared_tokens(self):
+        session, _ = make_session("ralt")
+        with mock.patch.object(shortcut.win32_input, "send_voice_key_combo_down"):
+            session.apply(voice_controller.VoiceHostAction.KEY_DOWN)
+        generation = session.pending_release_generation()
+        session.pending_tokens = None
+        self.assertFalse(session.release_confirmed(generation))
+
 
 class ReleaseRetryTests(unittest.TestCase):
     def test_schedule_release_retry_is_skipped_without_pending_tokens(self):
@@ -323,6 +342,21 @@ class HoldRepeatTests(unittest.TestCase):
             self._press(session)
         self.assertIsNone(session.repeat_thread)
         session._stop_hold_repeat_locked()
+
+    def test_right_alt_hold_does_not_start_repeat(self):
+        for hotkey_text in ("ralt", "ctrl+ralt"):
+            with self.subTest(hotkey_text=hotkey_text):
+                session, _ = make_session(hotkey_text)
+                session._repeat_initial_delay = 0.01
+                backend = mock.Mock()
+                backend.name = shortcut._VOICE_HOTKEY_BACKEND_MARKED
+                with mock.patch.object(
+                    shortcut.injection_backend, "backend_for", return_value=backend
+                ):
+                    self._press(session)
+                self.assertIsNone(session.repeat_thread)
+                backend.key_repeat.assert_not_called()
+                session._stop_hold_repeat_locked()
 
     def test_failed_repeat_stops_the_hold(self):
         session, _ = make_session()

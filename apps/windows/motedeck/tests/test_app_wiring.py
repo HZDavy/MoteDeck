@@ -7843,6 +7843,58 @@ class VoiceCleanupFailurePreservesPendingStateTests(_AppWiringTestCase):
         self.assertTrue(self.app._voice_shortcut.controller.holding)
         self.assertTrue(self.app._voice_shortcut.controller.active)
 
+    def test_cleanup_waits_for_delayed_safety_release_before_failing(self):
+        session = self.app._voice_shortcut
+        session._hold_generation = 1
+        session.pending_tokens = ("ralt",)
+        session.pending_backend = app_module._VOICE_HOTKEY_BACKEND_MARKED
+        session.controller.on_mic_button_pressed()
+        attempts = []
+
+        def send_up(tokens):
+            attempts.append(tuple(tokens))
+            if len(attempts) == 1:
+                raise win32_input.InputCleanupIncompleteError("not yet")
+
+        def fire_retry():
+            deadline = time.monotonic() + 2.0
+            while (
+                not self._voice_hotkey_release_timers
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.01)
+            for timer in list(self._voice_hotkey_release_timers):
+                timer.fire()
+
+        helper = threading.Thread(target=fire_retry, daemon=True)
+        helper.start()
+        with mock.patch.object(
+            win32_input, "send_voice_key_combo_up", side_effect=send_up
+        ):
+            _run(self.app._cleanup_once())
+        helper.join(timeout=2.0)
+        self.assertEqual(attempts, [("ralt",), ("ralt",)])
+        self.assertIsNone(session.pending_tokens)
+        self.assertFalse(session.controller.active)
+
+    def test_cleanup_fails_when_safety_release_never_confirms(self):
+        session = self.app._voice_shortcut
+        session._hold_generation = 1
+        session.pending_tokens = ("ralt",)
+        with mock.patch.object(
+            app_input_channels,
+            "_VOICE_HOTKEY_CLEANUP_RELEASE_WAIT_SECONDS",
+            0.05,
+        ), mock.patch.object(
+            win32_input,
+            "send_voice_key_combo_up",
+            side_effect=OSError("simulated key-up delivery failure"),
+        ):
+            with self.assertRaises(app_module.CleanupIncompleteError) as ctx:
+                _run(self.app._cleanup_once())
+        self.assertIn("voice hotkey safety release", str(ctx.exception))
+        self.assertEqual(session.pending_tokens, ("ralt",))
+
     def test_audio_stopped_preserves_hold_key_up_on_failure_and_reconnects(self):
         self.app._voice_shortcut.controller.on_mic_button_pressed()
         reconnect_calls = []

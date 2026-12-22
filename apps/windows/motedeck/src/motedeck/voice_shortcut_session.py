@@ -13,7 +13,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
-from . import hotkey, injection_backend, voice_controller, win32_input
+from . import hotkey, injection_backend, voice_controller, win32_input, win32_keys
 
 _VOICE_HOTKEY_RELEASE_RETRY_INITIAL_SECONDS = 0.1
 _VOICE_HOTKEY_RELEASE_RETRY_MAX_SECONDS = 2.0
@@ -78,6 +78,8 @@ class VoiceShortcutSession:
         self._repeat_initial_delay = _VOICE_HOTKEY_REPEAT_INITIAL_DELAY_SECONDS
         self._mute_poll_seconds = _VOICE_MUTE_GUARD_POLL_SECONDS
         self.timer_factory = threading.Timer
+        self._hold_generation = 0
+        self._released_generation = -1
 
     def recorded_tokens(self) -> Tuple[str, ...]:
         """Tokens for the recorded shortcut, or () when the user has not set one."""
@@ -125,6 +127,7 @@ class VoiceShortcutSession:
                 # playback (WeType) do so as soon as the hotkey arrives, and
                 # the guard only tracks sessions that are still unmuted.
                 self._prepare_mute_guard_locked()
+                self._hold_generation += 1
                 self.pending_tokens = tokens
                 self.pending_backend = backend
                 self.pending_inject_mode = inject_mode
@@ -210,6 +213,11 @@ class VoiceShortcutSession:
             == injection_backend.INJECT_MODE_WINUHID
         ):
             return
+        # 右 Alt 的连发每一下都要等物理钩子确认（最长 1 秒），而这段时间
+        # 一直握着会话锁，会把蓝牙 PCM 投递堵住、撑爆播放队列。修饰键按住
+        # 本身不需要自动连发，直接跳过。
+        if self._repeat_needs_confirmation(self.pending_tokens):
+            return
         self.repeat_stopping = False
         token = object()
         self.repeat_token = token
@@ -223,6 +231,27 @@ class VoiceShortcutSession:
         )
         self.repeat_thread = thread
         thread.start()
+
+    @staticmethod
+    def _repeat_needs_confirmation(tokens: Tuple[str, ...]) -> bool:
+        if not tokens:
+            return False
+        try:
+            vk_codes = win32_keys.resolve_vk_codes(tokens)
+        except Exception:
+            return False
+        return bool(vk_codes) and vk_codes[-1] == win32_keys.VK_CODES["ralt"]
+
+    def pending_release_generation(self) -> Optional[int]:
+        if self.pending_tokens is None:
+            return None
+        return self._hold_generation
+
+    def release_confirmed(self, generation: int) -> bool:
+        return (
+            self.pending_tokens is None
+            and self._released_generation == generation
+        )
 
     def _repeat_loop(self, token: object, wakeup: threading.Event) -> None:
         if wakeup.wait(self._repeat_initial_delay):
@@ -425,6 +454,7 @@ class VoiceShortcutSession:
             self.logger.exception("voice hotkey safety release failed")
             self.schedule_release_retry()
             return False
+        self._released_generation = self._hold_generation
         self.pending_tokens = None
         self.pending_backend = None
         self.pending_inject_mode = None

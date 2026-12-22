@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import List
 from typing import Optional
 from . import bridge_runtime_status
@@ -46,6 +47,11 @@ _HID_TAP_REVERT_RESTART_DELAY_SECONDS = 1.0
 _HID_TAP_REVERT_RESTART_COOLDOWN_SECONDS = 30.0
 _HID_TAP_REVERT_RESTART_MAX_ATTEMPTS = 3
 _HID_TAP_REVERT_RESTART_WINDOW_SECONDS = 600.0
+
+# 清理时安全释放可能只是这一下确认超时，原有重试定时器稍后就能成功；
+# 最多异步等待这么久，避免把可恢复的确认超时直接判成服务停止。
+_VOICE_HOTKEY_CLEANUP_RELEASE_WAIT_SECONDS = 3.0
+_VOICE_HOTKEY_CLEANUP_RELEASE_POLL_SECONDS = 0.05
 
 
 class InputChannelsMixin:
@@ -2356,6 +2362,27 @@ class InputChannelsMixin:
                 + "; ".join(failures)
             )
 
+    async def _wait_for_voice_release(self, generation: int) -> bool:
+        deadline = (
+            time.monotonic() + _VOICE_HOTKEY_CLEANUP_RELEASE_WAIT_SECONDS
+        )
+        while True:
+            with self._voice_shortcut.lock:
+                if self._voice_shortcut.release_confirmed(generation):
+                    return True
+                if (
+                    self._voice_shortcut.pending_tokens is None
+                    or self._voice_shortcut.pending_release_generation()
+                    != generation
+                ):
+                    return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                return False
+            await asyncio.sleep(
+                min(_VOICE_HOTKEY_CLEANUP_RELEASE_POLL_SECONDS, remaining)
+            )
+
     async def _cleanup_once(self) -> None:
         """Release one BLE/voice/audio attempt without stopping input."""
 
@@ -2367,6 +2394,7 @@ class InputChannelsMixin:
                 bridge_runtime_status.BridgeConnectionState.WAITING_FOR_DEVICE
             )
         failures: List[str] = []
+        voice_release_generation: Optional[int] = None
         with self._voice_shortcut.lock:
             self._accept_ble_events = False
 
@@ -2387,8 +2415,11 @@ class InputChannelsMixin:
                 self._finish_voice_mic_gesture()
                 self._drop_voice_delayed_press_locked()
                 if self._voice_shortcut.pending_tokens is not None:
+                    generation = self._voice_shortcut.pending_release_generation()
                     if self._voice_shortcut.release_pending():
                         self._voice_shortcut.controller.cancel_pending()
+                    elif generation is not None:
+                        voice_release_generation = generation
                     else:
                         failures.append(
                             "voice hotkey safety release did not fully deliver; state retained"
@@ -2417,6 +2448,22 @@ class InputChannelsMixin:
         except Exception:
             self._logger.exception("cleanup: releasing the voice hotkey failed")
             failures.append("voice hotkey cleanup failed; state retained")
+
+        if voice_release_generation is not None:
+            if await self._wait_for_voice_release(voice_release_generation):
+                with self._voice_shortcut.lock:
+                    if self._voice_shortcut.release_confirmed(
+                        voice_release_generation
+                    ):
+                        self._voice_shortcut.controller.cancel_pending()
+                    else:
+                        failures.append(
+                            "voice hotkey safety release did not fully deliver; state retained"
+                        )
+            else:
+                failures.append(
+                    "voice hotkey safety release did not fully deliver; state retained"
+                )
 
         if not self._release_pending_button_inputs():
             failures.append(
