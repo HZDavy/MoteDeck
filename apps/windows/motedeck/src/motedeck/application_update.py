@@ -43,6 +43,8 @@ AUTHOR_URL = f"https://github.com/{REPOSITORY_OWNER}"
 LICENSE_URL = f"https://github.com/{REPOSITORY_SLUG}/blob/main/LICENSE.md"
 
 NETWORK_TIMEOUT_SECONDS = 10.0
+# 发布说明图片走 raw.githubusercontent.com，部分代理节点首次取图要十几秒。
+RELEASE_IMAGE_TIMEOUT_SECONDS = 30.0
 MAX_RELEASES_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_RELEASE_COUNT = 50
 MAX_RELEASE_PAGES = 10
@@ -459,12 +461,39 @@ def _image_extension(data: bytes) -> Optional[str]:
     return None
 
 
+_RELEASE_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+
+
+def release_image_light_url(url: str) -> str:
+    """发布说明横幅的浅色版本地址：同目录同名加 -light，例如 0.4.8-light.png。"""
+    try:
+        parsed = urllib.parse.urlsplit(str(url))
+    except ValueError:
+        return ""
+    path = parsed.path
+    lower_path = path.lower()
+    if not lower_path.endswith(_RELEASE_IMAGE_SUFFIXES):
+        return ""
+    root, extension = path.rsplit(".", 1)
+    if root.lower().endswith("-light"):
+        return ""
+    return urllib.parse.urlunsplit(
+        (
+            parsed.scheme,
+            parsed.netloc,
+            f"{root}-light.{extension}",
+            parsed.query,
+            parsed.fragment,
+        )
+    )
+
+
 def fetch_release_image(
     url: str,
     cache_directory: Path,
     *,
     opener: Optional[Callable[..., Any]] = None,
-    timeout: float = NETWORK_TIMEOUT_SECONDS,
+    timeout: float = RELEASE_IMAGE_TIMEOUT_SECONDS,
 ) -> Optional[Path]:
     """下载发布说明里的截图到本地缓存，供弹窗直接读取。
 

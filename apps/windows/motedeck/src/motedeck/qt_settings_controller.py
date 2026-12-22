@@ -560,6 +560,7 @@ class SettingsController(QObject):
         self._application_update_message = ""
         self._application_update_release_notes = ""
         self._application_update_release_image = ""
+        self._application_update_release_image_light = ""
         self._application_update_release_url = application_update.RELEASES_PAGE_URL
         self._application_update_release = None
         self._application_update_available = False
@@ -5917,6 +5918,11 @@ class SettingsController(QObject):
         lambda self: self._application_update_release_image,
         notify=applicationUpdateChanged,
     )
+    applicationUpdateReleaseImageLightUrl = Property(
+        str,
+        lambda self: self._application_update_release_image_light,
+        notify=applicationUpdateChanged,
+    )
     applicationUpdateInstallerStarted = Property(
         bool,
         lambda self: self._application_update_installer_started,
@@ -8540,6 +8546,7 @@ class SettingsController(QObject):
         self._application_update_release_url = release.release_url
         image_url, _notes = application_update.split_release_notes(release.notes)
         self._application_update_release_image = image_url
+        self._application_update_release_image_light = ""
         self._application_update_release_notes = (
             application_update.render_release_notes_html(release.notes)
             or "暂无更新说明。"
@@ -8595,6 +8602,7 @@ class SettingsController(QObject):
         self._application_update_message = "正在检查 GitHub 更新…"
         self._application_update_release_notes = ""
         self._application_update_release_image = ""
+        self._application_update_release_image_light = ""
         self._application_update_release_url = application_update.RELEASES_PAGE_URL
         self._application_update_release = None
         self._application_update_package_name = ""
@@ -8733,20 +8741,28 @@ class SettingsController(QObject):
         if not image_url:
             return
 
-        def run() -> None:
-            cached = application_update.fetch_release_image(
-                image_url,
-                self._config_root / "update-cache" / "release-images",
-            )
-            self._emit_background_result(
-                self._applicationUpdateImageReady,
-                (image_url, str(cached) if cached is not None else ""),
-            )
+        cache_directory = self._config_root / "update-cache" / "release-images"
 
-        try:
-            self._start_background_task(run, "remote-mic-update-image")
-        except Exception:  # noqa: BLE001 - 图片只是装饰，失败就不显示
-            pass
+        def start_fetch(url: str, name: str) -> None:
+            def run() -> None:
+                cached = application_update.fetch_release_image(
+                    url,
+                    cache_directory,
+                )
+                self._emit_background_result(
+                    self._applicationUpdateImageReady,
+                    (url, str(cached) if cached is not None else ""),
+                )
+
+            try:
+                self._start_background_task(run, name)
+            except Exception:  # noqa: BLE001 - 图片只是装饰，失败就不显示
+                pass
+
+        start_fetch(image_url, "remote-mic-update-image")
+        light_url = application_update.release_image_light_url(image_url)
+        if light_url:
+            start_fetch(light_url, "remote-mic-update-image-light")
 
     def _on_application_update_image_ready(self, payload: object) -> None:
         if self._application_update_result_discarded():
@@ -8757,9 +8773,13 @@ class SettingsController(QObject):
         current_url, _notes = application_update.split_release_notes(
             self._application_update_release.notes
         )
-        if current_url != image_url:
+        light_url = application_update.release_image_light_url(current_url)
+        if image_url == current_url:
+            self._application_update_release_image = Path(local_path).as_uri()
+        elif light_url and image_url == light_url:
+            self._application_update_release_image_light = Path(local_path).as_uri()
+        else:
             return
-        self._application_update_release_image = Path(local_path).as_uri()
         self.applicationUpdateChanged.emit()
 
     @Slot(result=bool)

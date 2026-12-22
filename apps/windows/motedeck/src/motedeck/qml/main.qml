@@ -495,7 +495,11 @@ ApplicationWindow {
                         objectName: "applicationUpdateReleaseImage"
                         anchors.fill: parent
                         visible: status !== Image.Error
-                        source: SettingsController.applicationUpdateReleaseImageUrl
+                        source: window.darkMode
+                            ? SettingsController.applicationUpdateReleaseImageUrl
+                            : (SettingsController.applicationUpdateReleaseImageLightUrl.length > 0
+                                ? SettingsController.applicationUpdateReleaseImageLightUrl
+                                : SettingsController.applicationUpdateReleaseImageUrl)
                         sourceSize.width: 520
                         sourceSize.height: 400
                         asynchronous: true
