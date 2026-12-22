@@ -534,7 +534,7 @@ ApplicationWindow {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
-                        height: 72
+                        height: 26
                         topLeftRadius: 0
                         topRightRadius: 0
                         bottomLeftRadius: 0
