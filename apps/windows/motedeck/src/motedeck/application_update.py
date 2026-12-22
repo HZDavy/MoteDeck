@@ -534,23 +534,35 @@ def fetch_release_image(
         for existing in cache_directory.glob(f"{digest}.*"):
             if existing.is_file() and existing.stat().st_size > 0:
                 return existing
-        try:
+        api_url = _github_contents_url_for_raw_image(url)
+        if api_url:
+            try:
+                # raw.githubusercontent.com 有 CDN 缓存，覆盖同名图片后可能继续返回旧图；
+                # API 通道直接读当前提交，优先走它，失败再退回 raw。
+                data = _fetch_bytes(
+                    api_url,
+                    accept="application/vnd.github.raw",
+                    allowed_final_hosts=frozenset({"api.github.com"}),
+                    maximum_bytes=MAX_RELEASE_IMAGE_BYTES,
+                    opener=opener,
+                    timeout=timeout,
+                )
+            except ApplicationUpdateError as exc:
+                if exc.code in {"unsafe_url", "source_unavailable"}:
+                    raise
+                data = _fetch_bytes(
+                    url,
+                    accept="image/*",
+                    allowed_final_hosts=RELEASE_IMAGE_HOSTS,
+                    maximum_bytes=MAX_RELEASE_IMAGE_BYTES,
+                    opener=opener,
+                    timeout=timeout,
+                )
+        else:
             data = _fetch_bytes(
                 url,
                 accept="image/*",
                 allowed_final_hosts=RELEASE_IMAGE_HOSTS,
-                maximum_bytes=MAX_RELEASE_IMAGE_BYTES,
-                opener=opener,
-                timeout=timeout,
-            )
-        except ApplicationUpdateError as exc:
-            api_url = _github_contents_url_for_raw_image(url)
-            if exc.code in {"unsafe_url", "source_unavailable", "rate_limited"} or not api_url:
-                raise
-            data = _fetch_bytes(
-                api_url,
-                accept="application/vnd.github.raw",
-                allowed_final_hosts=frozenset({"api.github.com"}),
                 maximum_bytes=MAX_RELEASE_IMAGE_BYTES,
                 opener=opener,
                 timeout=timeout,
