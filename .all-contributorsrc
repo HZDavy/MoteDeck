@@ -305,6 +305,15 @@
       "contributions": [
         "code"
       ]
+    },
+    {
+      "login": "geekpan",
+      "name": "geekpan",
+      "avatar_url": "https://avatars.githubusercontent.com/u/34808680?v=4",
+      "profile": "https://github.com/geekpan",
+      "contributions": [
+        "bug"
+      ]
     }
   ],
   "commitType": "docs",
