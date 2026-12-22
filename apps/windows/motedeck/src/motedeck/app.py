@@ -306,6 +306,7 @@ class RC003App(
         # 连上后读到的 GATT 型号串（0x2A24），只用于界面区分 2 / 2 Pro。
         self._runtime_remote_model = ""
         self._runtime_last_button_publish_monotonic = 0.0
+        self._input_retry_wake_last_monotonic = 0.0
         self._logger.info(
             "startup: app identity: version=%s runtime=%s package=%s",
             self._runtime_identity.app_version,

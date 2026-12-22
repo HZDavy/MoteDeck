@@ -7809,6 +7809,62 @@ class HidTapRevertRestartTests(_AppWiringTestCase):
         self.assertEqual(len(exhausted), 1)
 
 
+class ConnectionRetryWakeTests(_AppWiringTestCase):
+    def test_hid_tap_ready_wakes_retry_backoff(self):
+        self.app._runtime_connection_state = (
+            bridge_runtime_status.BridgeConnectionState.RETRY_WAIT
+        )
+        self.app._supervisor = mock.Mock()
+        self.app._set_runtime_input_state(
+            hid_tap_state=frida_compat.HidTapState.READY.value
+        )
+        self.app._supervisor.request_retry_now.assert_called_once_with()
+
+    def test_raw_input_ready_wakes_retry_backoff(self):
+        self.app._runtime_connection_state = (
+            bridge_runtime_status.BridgeConnectionState.RETRY_WAIT
+        )
+        self.app._supervisor = mock.Mock()
+        self.app._set_runtime_input_state(raw_input_state="ready")
+        self.app._supervisor.request_retry_now.assert_called_once_with()
+
+    def test_recorded_button_wakes_retry_backoff(self):
+        self.app._runtime_connection_state = (
+            bridge_runtime_status.BridgeConnectionState.RETRY_WAIT
+        )
+        self.app._supervisor = mock.Mock()
+        self.app._record_runtime_button("hid_tap")
+        self.app._supervisor.request_retry_now.assert_called_once_with()
+
+    def test_input_ready_does_not_wake_while_connected_or_connecting(self):
+        for state in (
+            bridge_runtime_status.BridgeConnectionState.CONNECTED,
+            bridge_runtime_status.BridgeConnectionState.CONNECTING,
+        ):
+            with self.subTest(state=state):
+                self.app._runtime_connection_state = state
+                self.app._input_retry_wake_last_monotonic = 0.0
+                self.app._supervisor = mock.Mock()
+                self.app._set_runtime_input_state(hid_tap_state="ready")
+                self.app._set_runtime_input_state(raw_input_state="ready")
+                self.app._record_runtime_button("hid_tap")
+                self.app._supervisor.request_retry_now.assert_not_called()
+
+    def test_repeated_input_ready_signals_are_coalesced(self):
+        self.app._runtime_connection_state = (
+            bridge_runtime_status.BridgeConnectionState.RETRY_WAIT
+        )
+        self.app._supervisor = mock.Mock()
+        self.app._input_retry_wake_last_monotonic = time.monotonic()
+        self.app._set_runtime_input_state(hid_tap_state="ready")
+        self.app._set_runtime_input_state(raw_input_state="ready")
+        self.app._record_runtime_button("hid_tap")
+        self.app._supervisor.request_retry_now.assert_not_called()
+        self.app._input_retry_wake_last_monotonic = 0.0
+        self.app._set_runtime_input_state(hid_tap_state="ready")
+        self.app._supervisor.request_retry_now.assert_called_once_with()
+
+
 class VoiceCleanupFailurePreservesPendingStateTests(_AppWiringTestCase):
     """A failed key-up must remain owed after cleanup or audio stop."""
 

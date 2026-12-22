@@ -16,6 +16,9 @@ from .app_constants import (
     _RUNTIME_STATUS_HEARTBEAT_SECONDS,
 )
 
+# 设备输入恢复或收到真实按键时，合并短时间内的重复唤醒信号。
+_INPUT_RETRY_WAKE_COALESCE_SECONDS = 1.0
+
 
 class RuntimeStatusMixin:
     """Runtime status publishing and bridge status diagnostics methods of RC003App."""
@@ -80,6 +83,28 @@ class RuntimeStatusMixin:
         self._logger.info("manual reconnect requested; waking retry backoff")
         self._supervisor.request_retry_now()
 
+    def _wake_connection_retry_from_input(self, source: str) -> None:
+        if self._chromecast_real:
+            return
+        now = time.monotonic()
+        with self._runtime_status_lock:
+            state = self._runtime_connection_state
+            if state in (
+                bridge_runtime_status.BridgeConnectionState.CONNECTED,
+                bridge_runtime_status.BridgeConnectionState.CONNECTING,
+            ):
+                return
+            if (
+                now - self._input_retry_wake_last_monotonic
+                < _INPUT_RETRY_WAKE_COALESCE_SECONDS
+            ):
+                return
+            self._input_retry_wake_last_monotonic = now
+        self._logger.info(
+            "device input ready; waking retry backoff: source=%s", source
+        )
+        self._supervisor.request_retry_now()
+
     async def _runtime_status_heartbeat(self) -> None:
         while True:
             self._publish_runtime_status()
@@ -132,16 +157,23 @@ class RuntimeStatusMixin:
         hid_tap_state: Optional[str] = None,
         voice_key_physicalizer_state: Optional[str] = None,
     ) -> None:
+        ready_sources = []
         with self._runtime_status_lock:
             if raw_input_state is not None:
                 self._runtime_raw_input_state = str(raw_input_state)
+                if self._runtime_raw_input_state == "ready":
+                    ready_sources.append("raw_input_ready")
             if hid_tap_state is not None:
                 self._runtime_hid_tap_state = str(hid_tap_state)
+                if self._runtime_hid_tap_state == "ready":
+                    ready_sources.append("hid_tap_ready")
             if voice_key_physicalizer_state is not None:
                 self._runtime_voice_key_physicalizer_state = str(
                     voice_key_physicalizer_state
                 )
         self._publish_runtime_status()
+        for source in ready_sources:
+            self._wake_connection_retry_from_input(source)
 
     def _set_runtime_voice_active(self, active: bool) -> None:
         active = bool(active)
@@ -257,10 +289,15 @@ class RuntimeStatusMixin:
         with self._runtime_status_lock:
             self._runtime_last_button_at = now_wall
             self._runtime_last_button_source = str(event_source)
-            if now_monotonic - self._runtime_last_button_publish_monotonic < 0.5:
-                return
-            self._runtime_last_button_publish_monotonic = now_monotonic
-        self._publish_runtime_status()
+            publish = (
+                now_monotonic - self._runtime_last_button_publish_monotonic
+                >= 0.5
+            )
+            if publish:
+                self._runtime_last_button_publish_monotonic = now_monotonic
+        if publish:
+            self._publish_runtime_status()
+        self._wake_connection_retry_from_input("button")
 
     def clear_runtime_status(self) -> None:
         try:
