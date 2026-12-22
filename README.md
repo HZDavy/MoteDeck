@@ -242,6 +242,9 @@ MoteDeck 由 Mote（远程、轻巧）和 Deck（控制面板）组成。
       <td align="center" valign="top" width="12.5%"><a href="https://github.com/adityaanikam"><img src="https://avatars.githubusercontent.com/u/118399608?v=4&size=80" width="80px" height="80px" alt="Aditya Nikam"/><br /><sub><b>Aditya Nikam</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/commits?author=adityaanikam" title="Tests">⚠️</a></td>
       <td align="center" valign="top" width="12.5%"><a href="https://github.com/wangbaishunbs"><img src="https://avatars.githubusercontent.com/u/47275775?v=4&size=80" width="80px" height="80px" alt="WBS_BS"/><br /><sub><b>WBS_BS</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/commits?author=wangbaishunbs" title="Code">💻</a></td>
     </tr>
+    <tr>
+      <td align="center" valign="top" width="12.5%"><a href="https://github.com/geekpan"><img src="https://avatars.githubusercontent.com/u/34808680?v=4&size=80" width="80px" height="80px" alt="geekpan"/><br /><sub><b>geekpan</b></sub></a><br /><a href="https://github.com/HZDavy/MoteDeck/issues?q=author%3Ageekpan" title="Bug reports">🐛</a></td>
+    </tr>
   </tbody>
   <tfoot>
     <tr>
