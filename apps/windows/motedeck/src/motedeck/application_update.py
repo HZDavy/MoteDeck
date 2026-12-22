@@ -513,14 +513,26 @@ def fetch_release_image(
         for existing in cache_directory.glob(f"{digest}.*"):
             if existing.is_file() and existing.stat().st_size > 0:
                 return existing
-        data = _fetch_bytes(
-            url,
-            accept="image/*",
-            allowed_final_hosts=RELEASE_IMAGE_HOSTS,
-            maximum_bytes=MAX_RELEASE_IMAGE_BYTES,
-            opener=opener,
-            timeout=timeout,
-        )
+        data = None
+        for attempt in range(3):
+            try:
+                data = _fetch_bytes(
+                    url,
+                    accept="image/*",
+                    allowed_final_hosts=RELEASE_IMAGE_HOSTS,
+                    maximum_bytes=MAX_RELEASE_IMAGE_BYTES,
+                    opener=opener,
+                    timeout=timeout,
+                )
+                break
+            except ApplicationUpdateError as exc:
+                if exc.code in {"unsafe_url", "source_unavailable", "rate_limited"}:
+                    raise
+                if attempt == 2:
+                    raise
+                time.sleep(0.6)
+        if data is None:
+            return None
         extension = _image_extension(data)
         if extension is None:
             return None
