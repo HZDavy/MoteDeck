@@ -8,6 +8,7 @@ import MoteDeckSettings 1.0
 ApplicationWindow {
     id: window
     title: SettingsController.applicationPresentationLabel
+    flags: Qt.Window | Qt.FramelessWindowHint
     width: 880
     height: 660
     minimumWidth: 880
@@ -1176,7 +1177,7 @@ ApplicationWindow {
                 MouseArea {
                     objectName: "titleBarDragArea"
                     anchors.fill: parent
-                    anchors.rightMargin: 2 * 34 + 8
+                    anchors.rightMargin: 2 * 40 + 2 + 20
                     acceptedButtons: Qt.LeftButton
                     onPressed: window.startSystemMove()
                 }
