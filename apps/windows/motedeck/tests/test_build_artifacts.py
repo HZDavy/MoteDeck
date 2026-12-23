@@ -579,7 +579,11 @@ class InnoSetupScriptTests(unittest.TestCase):
 
         self.assertIn("if ShellIsUserAnAdmin() then", setup)
         self.assertIn("ReadConsoleSessionAccountName()", setup)
-        self.assertIn("SameText(ElevatedAccount, DesktopAccount)", setup)
+        # 探测不到桌面账号时不能当成账号不一致阻断安装（#156/#157）。
+        self.assertIn(
+            "if (DesktopAccount = '') or SameText(ElevatedAccount, DesktopAccount) then",
+            setup,
+        )
         self.assertIn("Result := False", setup)
 
         # 卸载一律放行：关闭 UAC 或内置 Administrator 登录时进程天然是提权

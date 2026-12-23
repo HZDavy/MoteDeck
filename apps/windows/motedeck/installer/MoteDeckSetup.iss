@@ -1138,10 +1138,12 @@ var
 begin
   if ShellIsUserAnAdmin() then
   begin
-    { 同一个账号提权安装，安装目录与普通安装一致，直接放行。 }
+    { 同一个账号提权安装，安装目录与普通安装一致，直接放行。
+      探测不到桌面账号（例如系统缺少 query.exe）时无法判断是否真的不一致，
+      同样放行，不能把探测失败当成账号不一致阻断安装。 }
     ElevatedAccount := GetUserNameString();
     DesktopAccount := ReadConsoleSessionAccountName();
-    if (DesktopAccount <> '') and SameText(ElevatedAccount, DesktopAccount) then
+    if (DesktopAccount = '') or SameText(ElevatedAccount, DesktopAccount) then
     begin
       Result := True;
       exit;
