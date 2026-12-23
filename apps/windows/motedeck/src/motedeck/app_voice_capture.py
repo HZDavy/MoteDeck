@@ -1192,6 +1192,9 @@ class VoiceCaptureMixin:
                 action,
                 voice_slot=voice_slot,
                 inject_mode=self._voice_slot_inject_mode(voice_slot),
+                # 点按模式：这一记按下只重放一次完整的按下+抬起，不进入
+                # 按住连发，也就不会等遥控器松手才抬键。
+                tap_edges=self._voice_slot_uses_tap_edges(voice_slot),
             )
         if not action_delivered:
             self._voice_focus_before = None

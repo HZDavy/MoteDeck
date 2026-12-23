@@ -66,6 +66,9 @@ VOICE_KEY_FIELDS = ("id", "name", "hotkey", "source", "device", "enabled", "plug
 # 的校验，否则老数据会让整份配置读取失败。
 OPTIONAL_VOICE_KEY_FIELDS = ("short_press_resend", "gain_steps", "gain_auto",
                             "tsf_switch", "tsf_profile", "plugin_mode",
+                            # 触发方式（按住/点按）同样是后加的字段：旧快照里
+                            # 没有它，必须当可选字段补齐，否则读不出老配置。
+                            "trigger_mode",
                             "badge_text", "badge_glyph", "badge_color",
                             "badge_bg")
 VOICE_KEYS_FIELD = "voice_keys"

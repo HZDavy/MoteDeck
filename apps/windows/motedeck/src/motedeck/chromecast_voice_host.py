@@ -48,6 +48,7 @@ class VoiceHostServices:
     press_delay_seconds: Callable[[], float] | None = None
     on_short_tap: Callable[[], None] | None = None
     inject_mode: Callable[[], str | None] | None = None
+    tap_edges: Callable[[], bool] | None = None
     needs_shortcut: Callable[[], bool] | None = None
     begin_asr_capture: Callable[[], bool] | None = None
     forward_asr_pcm: Callable | None = None
@@ -260,7 +261,10 @@ class VoiceHost:
                 # injects nothing and only switches the voice mode.
                 self._arm_press_delay(action, delay, inject_mode)
             elif not services.shortcut.apply(
-                action, inject_mode=inject_mode, require_tracked_hold=False
+                action,
+                inject_mode=inject_mode,
+                require_tracked_hold=False,
+                tap_edges=self._tap_edges(),
             ):
                 # This remote never brings Raw Input or the voice-key
                 # physicalizer, so a tracked hold can never be established; the
@@ -313,6 +317,18 @@ class VoiceHost:
                 "Chromecast voice inject mode unavailable"
             )
             return None
+
+    def _tap_edges(self) -> bool:
+        callback = self.services.tap_edges
+        if callback is None:
+            return False
+        try:
+            return bool(callback())
+        except Exception:  # noqa: BLE001 - a bad config must not kill the press
+            self.services.logger.exception(
+                "Chromecast voice tap edges unavailable"
+            )
+            return False
 
     def _mic_passthrough_active(self) -> bool:
         """话筒键是否绑成了普通按键（非语音动作）。"""
@@ -524,7 +540,10 @@ class VoiceHost:
             if self.state != "recording" or self.stopping.is_set():
                 return
             if not services.shortcut.apply(
-                action, inject_mode=inject_mode, require_tracked_hold=False
+                action,
+                inject_mode=inject_mode,
+                require_tracked_hold=False,
+                tap_edges=self._tap_edges(),
             ):
                 services.shortcut.controller.cancel_pending()
                 self._fail_voice("语音快捷键未能送达")
@@ -656,7 +675,11 @@ class VoiceHost:
     def _release_shortcut(self):
         services = self.services
         action = services.shortcut.controller.reset()
-        if action is not None and not services.shortcut.apply(action):
+        if action is not None and not services.shortcut.apply(
+            action,
+            inject_mode=self._inject_mode(),
+            tap_edges=self._tap_edges(),
+        ):
             services.shortcut.controller.restore_pending(action)
             return False
         return services.shortcut.release_pending() and not services.shortcut.controller.active
@@ -713,6 +736,7 @@ class VoiceHost:
         with services.shortcut.lock:
             services.disable_forwarding()
             delivered = self._press_delivered
+            tap_edges = self._tap_edges()
             quick_release = (
                 self._press_started > 0.0
                 and time.monotonic() - self._press_started <= TAP_MAX_SECONDS
@@ -739,7 +763,10 @@ class VoiceHost:
                 # Released inside the tap window: this press only switches the
                 # voice mode, like the Xiaomi mic. 延迟发送关闭时快捷键已经
                 # 下发过，这里照样补一次切模式（与小米实体键一致）。
-                services.shortcut.controller.cancel_pending()
+                # 点按模式的按下不欠抬键，松手本身就是第二次重放：
+                # 这里不能 cancel_pending()，否则松手那记点按会被吞掉。
+                if plugin_press or not delivered or not tap_edges:
+                    services.shortcut.controller.cancel_pending()
                 tapped = True
             if plugin_press:
                 self._plugin_press = False

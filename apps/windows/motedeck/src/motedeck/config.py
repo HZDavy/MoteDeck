@@ -63,6 +63,16 @@ VOICE_INPUT_SOURCES = (
     VOICE_INPUT_SOURCE_LOCAL,
 )
 
+# 语音快捷键的触发方式：hold 按一下遥控器键=按住快捷键、松开遥控器键=抬起
+# 快捷键（默认值）；tap 按下和松开各重放一整次快捷键
+# （按下+抬起成对发出），适合只认“点按”的输入法。
+VOICE_TRIGGER_MODE_HOLD = "hold"
+VOICE_TRIGGER_MODE_TAP = "tap"
+VOICE_TRIGGER_MODES = (
+    VOICE_TRIGGER_MODE_HOLD,
+    VOICE_TRIGGER_MODE_TAP,
+)
+
 # 每条语音键单独的录音增益：-3 ~ +3 档，每档 6dB，0 表示不调整。
 VOICE_KEY_GAIN_MIN = -3
 VOICE_KEY_GAIN_MAX = 3
@@ -259,6 +269,7 @@ def _default_voice_key_config(
     plugin: str = "",
     plugin_mode: str = "",
     short_press_resend: bool = False,
+    trigger_mode: str = VOICE_TRIGGER_MODE_HOLD,
     gain_steps: int = 0,
     gain_auto: bool = False,
     tsf_switch: bool = False,
@@ -289,6 +300,13 @@ def _default_voice_key_config(
         # 快捷键推迟一小段时间再注入（松手不再补发第二次），避开同时支持
         # 短按/长按的输入法；插件键的快捷键由插件自己接管，这里保持 False。
         "short_press_resend": bool(short_press_resend),
+        # 触发方式：hold=按住/松开原样转发（默认），tap=按下和松开各重放一次
+        # 完整快捷键。插件键的快捷键由插件自己收，这里保持 hold。
+        "trigger_mode": (
+            VOICE_TRIGGER_MODE_HOLD
+            if is_locked_plugin_id(plugin_id)
+            else _normalize_voice_trigger_mode(trigger_mode)
+        ),
         # 这条语音键单独的录音增益，-3~+3 档，每档 6dB，0 表示不调整。
         "gain_steps": _clamp_gain_steps(gain_steps),
         # 自动增益：按峰值把整段录音归一化到 70%，与手动档二选一。
@@ -309,6 +327,14 @@ def _default_voice_key_config(
         "badge_color": _normalize_voice_badge_color(badge_color),
         "badge_bg": _normalize_voice_badge_bg(badge_bg),
     }
+
+
+def _normalize_voice_trigger_mode(value: object) -> str:
+    """触发方式：只接受 hold/tap，其它一律回退到默认的 hold。"""
+
+    if isinstance(value, str) and value.strip().casefold() in VOICE_TRIGGER_MODES:
+        return value.strip().casefold()
+    return VOICE_TRIGGER_MODE_HOLD
 
 
 def _normalize_voice_badge_text(value: object) -> str:
@@ -882,6 +908,7 @@ def _normalize_voice_key_configs(config: Dict[str, Any]) -> None:
             plugin_mode=raw_entry.get("plugin_mode", ""),
             short_press_resend=raw_entry.get("short_press_resend", False)
             is not False,
+            trigger_mode=raw_entry.get("trigger_mode", VOICE_TRIGGER_MODE_HOLD),
             gain_steps=raw_entry.get("gain_steps", 0),
             gain_auto=raw_entry.get("gain_auto", False) is not False,
             tsf_switch=raw_entry.get("tsf_switch", False) is not False,
@@ -950,6 +977,7 @@ def voice_key_configs(config_data: Dict[str, Any]) -> List[Dict[str, Any]]:
             plugin_mode=raw_entry.get("plugin_mode", ""),
             short_press_resend=raw_entry.get("short_press_resend", False)
             is not False,
+            trigger_mode=raw_entry.get("trigger_mode", VOICE_TRIGGER_MODE_HOLD),
             gain_steps=raw_entry.get("gain_steps", 0),
             gain_auto=raw_entry.get("gain_auto", False) is not False,
             tsf_switch=raw_entry.get("tsf_switch", False) is not False,
@@ -1110,6 +1138,27 @@ def voice_key_short_press_resend(config_data: Dict[str, Any], slot: int) -> bool
     return bool(entry.get("short_press_resend", False))
 
 
+def voice_key_trigger_mode(config_data: Dict[str, Any], slot: int) -> str:
+    """Return how one voice key drives the recorded shortcut.
+
+    ``hold`` keeps the shortcut down for as long as the remote key is held
+    (press = key-down, release = key-up); ``tap`` replays a complete key-down
+    + key-up pair on each edge. Plugin-provided keys always report ``hold``
+    because the plugin owns their shortcut.
+    """
+
+    entry = voice_key_config(config_data, slot)
+    if entry is None or _normalize_plugin_id(entry.get("plugin")):
+        return VOICE_TRIGGER_MODE_HOLD
+    return _normalize_voice_trigger_mode(entry.get("trigger_mode"))
+
+
+def voice_key_trigger_mode_taps(config_data: Dict[str, Any], slot: int) -> bool:
+    """Whether one voice key replays a full keystroke on both edges."""
+
+    return voice_key_trigger_mode(config_data, slot) == VOICE_TRIGGER_MODE_TAP
+
+
 def voice_key_tsf_switch(config_data: Dict[str, Any], slot: int) -> bool:
     """Return whether one voice key switches the TSF input method on press."""
 
@@ -1177,6 +1226,7 @@ def update_voice_key_config(
     device: object = _VOICE_KEY_FIELD_UNSET,
     enabled: object = _VOICE_KEY_FIELD_UNSET,
     short_press_resend: object = _VOICE_KEY_FIELD_UNSET,
+    trigger_mode: object = _VOICE_KEY_FIELD_UNSET,
     gain_steps: object = _VOICE_KEY_FIELD_UNSET,
     gain_auto: object = _VOICE_KEY_FIELD_UNSET,
     tsf_switch: object = _VOICE_KEY_FIELD_UNSET,
@@ -1215,6 +1265,11 @@ def update_voice_key_config(
         target.get("plugin")
     ):
         target["short_press_resend"] = bool(short_press_resend)
+    # 触发方式同理：插件键由插件收快捷键，只保留 hold。
+    if trigger_mode is not _VOICE_KEY_FIELD_UNSET and not is_locked_plugin_id(
+        target.get("plugin")
+    ):
+        target["trigger_mode"] = _normalize_voice_trigger_mode(trigger_mode)
     # 录音增益对每一条语音键都有效，插件键也能单独调。
     if gain_steps is not _VOICE_KEY_FIELD_UNSET:
         target["gain_steps"] = _clamp_gain_steps(gain_steps)
@@ -1408,6 +1463,16 @@ def set_voice_key_config_short_press_resend(
 
     return update_voice_key_config(
         config_data, int(slot), short_press_resend=bool(enabled)
+    )
+
+
+def set_voice_key_config_trigger_mode(
+    config_data: Dict[str, Any], slot: int, mode: str
+) -> Dict[str, Any]:
+    """Return a copy with one voice key's trigger mode replaced (hold/tap)."""
+
+    return update_voice_key_config(
+        config_data, int(slot), trigger_mode=_normalize_voice_trigger_mode(mode)
     )
 
 

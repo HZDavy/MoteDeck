@@ -5,9 +5,12 @@
 """
 import logging
 import threading
+import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
+from motedeck import injection_backend, voice_controller, voice_shortcut_session
 from motedeck.chromecast_voice_host import VoiceHost, VoiceHostServices
 
 
@@ -48,7 +51,9 @@ class _FakeShortcut:
         self.release_calls += 1
         return True
 
-    def apply(self, action, inject_mode=None, require_tracked_hold=True):
+    def apply(
+        self, action, inject_mode=None, require_tracked_hold=True, tap_edges=False
+    ):
         self.applied.append(action)
         return True
 
@@ -282,6 +287,110 @@ class PluginVoiceTests(unittest.TestCase):
         host._handle(_host_stop_event(3))
         self.assertEqual(self.sent, [[1, 2]])
         self.assertEqual(self.ends, ["Chromecast voice end"])
+        self.assertEqual(self.short_taps, [])
+
+
+class ChromecastTapEdgesTests(unittest.TestCase):
+    """点按模式下谷歌语音键按下/松开各重放一次完整快捷键（含快速短按）。"""
+
+    def setUp(self):
+        self.audio = _FakeAudio()
+        self.client = _FakeClient()
+        self.short_taps = []
+        self.backend = mock.Mock()
+        trace = mock.Mock()
+        trace.current_context.return_value = {}
+        services = mock.Mock()
+        services.configured_backend.return_value = "sendinput"
+        services.prepare_mute_guard.return_value = None
+        self.shortcut = voice_shortcut_session.VoiceShortcutSession(
+            hotkey_text="ctrl+alt+v",
+            logger=mock.Mock(),
+            trace=trace,
+            services=services,
+        )
+
+    def _host(self, *, tap_edges=True, delay=0.0):
+        host = VoiceHost(
+            VoiceHostServices(
+                audio=self.audio,
+                shortcut=self.shortcut,
+                settings=lambda: {"gain_db": 10.0},
+                logger=logging.getLogger("test"),
+                reload_settings=lambda: None,
+                apply_pending_settings=lambda: None,
+                begin_diagnostic=lambda **kwargs: None,
+                finish_diagnostic=lambda *args, **kwargs: None,
+                set_active=lambda state: None,
+                set_result=lambda result: None,
+                disable_forwarding=lambda: None,
+                on_short_tap=lambda: self.short_taps.append(True),
+                press_delay_seconds=lambda: delay,
+                inject_mode=lambda: "winuhid",
+                tap_edges=lambda: tap_edges,
+                needs_shortcut=lambda: True,
+            )
+        )
+        host.client = self.client
+        return host
+
+    def _patch_backend(self):
+        return mock.patch.object(
+            injection_backend, "backend_for", return_value=self.backend
+        )
+
+    def test_long_press_replays_a_full_tap_on_press_and_release(self):
+        host = self._host()
+        with self._patch_backend():
+            host._handle(_host_start_event(1))
+            time.sleep(0.4)
+            host._handle(_host_stop_event(1))
+        self.assertEqual(self.backend.key_tap.call_count, 2)
+        self.backend.key_down.assert_not_called()
+        self.backend.key_up.assert_not_called()
+        self.backend.key_repeat.assert_not_called()
+        self.assertEqual(self.short_taps, [])
+        self.assertIsNone(self.shortcut.pending_inject_mode)
+
+    def test_quick_press_still_replays_both_edges_and_switches_mode(self):
+        host = self._host()
+        with self._patch_backend():
+            host._handle(_host_start_event(1))
+            host._handle(_host_stop_event(1))
+        self.assertEqual(self.backend.key_tap.call_count, 2)
+        self.assertEqual(self.short_taps, [True])
+
+    def test_delayed_press_drops_a_quick_tap_and_replays_both_edges_on_hold(self):
+        host = self._host(delay=0.35)
+        with self._patch_backend():
+            # 窗口内松手：一次都不发，只切模式。
+            host._handle(_host_start_event(1))
+            host._handle(_host_stop_event(1))
+            self.backend.key_tap.assert_not_called()
+            self.assertEqual(self.short_taps, [True])
+
+            # 按满窗口：定时器补发按下点按，松手再发一次点按。
+            host._handle({"event": "state", "attempt": 1, "data": "idle"})
+            host._handle(_host_start_event(2))
+            host._deliver_delayed_press(
+                host._press_token,
+                voice_controller.VoiceHostAction.KEY_DOWN,
+                "winuhid",
+            )
+            time.sleep(0.4)
+            host._handle(_host_stop_event(2))
+        self.assertEqual(self.backend.key_tap.call_count, 2)
+        self.assertEqual(self.short_taps, [True])
+
+    def test_hold_mode_keeps_key_down_and_key_up(self):
+        host = self._host(tap_edges=False)
+        with self._patch_backend():
+            host._handle(_host_start_event(1))
+            time.sleep(0.4)
+            host._handle(_host_stop_event(1))
+        self.backend.key_down.assert_called_once_with(("ctrl", "alt", "v"))
+        self.backend.key_up.assert_called_once_with(("ctrl", "alt", "v"))
+        self.backend.key_tap.assert_not_called()
         self.assertEqual(self.short_taps, [])
 
 

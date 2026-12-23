@@ -239,6 +239,19 @@ class VoiceConfigMixin:
             == config.VOICE_INPUT_SOURCE_LOCAL
         )
 
+    def _voice_slot_uses_tap_edges(self, slot: Optional[int]) -> bool:
+        """Whether one voice key replays a whole keystroke on both edges.
+
+        ``hold`` keeps the shortcut down for as long as the remote key is
+        held; ``tap`` sends a complete key-down + key-up pair on press and
+        again on release. Plugin keys always hold.
+        """
+
+        if slot is None or self._voice_slot_is_plugin(slot):
+            # 插件键固定是按住模式：松手只欠一记抬起，不能按点按重放整记。
+            return False
+        return config.voice_key_trigger_mode_taps(self._config, int(slot))
+
     def _voice_slot_tokens(self, slot: Optional[int]) -> Optional[Tuple[str, ...]]:
         """The key tokens a voice slot replays, or None when it is unset."""
 
@@ -319,20 +332,24 @@ class VoiceConfigMixin:
                 exc,
             )
             return False
-        if not win32_input.can_begin_tracked_hold(tokens):
-            # 遥控器按键走驱动拦截时拿不到 HID 设备路径，物理键盘跟踪会一起
-            # 缺失，含字母的语音组合键就会被整体拒绝。这里按需补一个只跟踪
-            # 键盘的监听，再重新判断一次。
-            self._ensure_physical_keyboard_tracking_listener()
-        if not win32_input.can_begin_tracked_hold(tokens):
-            self._logger.warning(
-                "voice mapping ignored: physical keyboard tracking is unavailable "
-                "for shortcut=%s",
-                voice_hotkey.serialize(),
-            )
-            return False
+        if not self._voice_slot_uses_tap_edges(slot):
+            # 点按模式每次按下/松开都只重放一整次快捷键（按下+抬起成对发出），
+            # 不跨手势按住任何键，所以不需要 tracked hold 的物理键占用预检。
+            if not win32_input.can_begin_tracked_hold(tokens):
+                # 遥控器按键走驱动拦截时拿不到 HID 设备路径，物理键盘跟踪会一起
+                # 缺失，含字母的语音组合键就会被整体拒绝。这里按需补一个只跟踪
+                # 键盘的监听，再重新判断一次。
+                self._ensure_physical_keyboard_tracking_listener()
+            if not win32_input.can_begin_tracked_hold(tokens):
+                self._logger.warning(
+                    "voice mapping ignored: physical keyboard tracking is unavailable "
+                    "for shortcut=%s",
+                    voice_hotkey.serialize(),
+                )
+                return False
         if (
-            win32_keys.VK_CODES["ralt"] in resolved_vk_codes
+            not self._voice_slot_uses_tap_edges(slot)
+            and win32_keys.VK_CODES["ralt"] in resolved_vk_codes
             and not self._voice_key_physicalizer_ready
             and not self._voice_slot_uses_driver_backend(slot)
         ):
@@ -384,6 +401,7 @@ class VoiceConfigMixin:
             voice_slot=voice_slot,
             inject_mode=self._voice_slot_inject_mode(voice_slot),
             tokens_override=tokens_override,
+            tap_edges=self._voice_slot_uses_tap_edges(voice_slot),
         )
         if not delivered:
             self._voice_shortcut.controller.cancel_pending()
@@ -486,6 +504,7 @@ class VoiceConfigMixin:
                 action,
                 voice_slot=voice_slot,
                 inject_mode=self._voice_slot_inject_mode(voice_slot),
+                tap_edges=self._voice_slot_uses_tap_edges(voice_slot),
             ):
                 self._voice_focus_before = None
                 self._voice_focus_provider = ""
@@ -840,6 +859,12 @@ class VoiceConfigMixin:
                     )
 
     def _arm_voice_hold_watchdog_locked(self) -> bool:
+        # 点按模式每次按下/松开都只重放一整次快捷键，不跨手势按住任何键，
+        # 也就没有"长按超时要强制抬起"的宿主键可兜底；按住模式保留
+        # 120 秒安全定时器。
+        if self._voice_slot_uses_tap_edges(self._active_voice_slot()):
+            self._cancel_voice_hold_watchdog_locked()
+            return True
         self._cancel_voice_hold_watchdog_locked()
         token = object()
         try:
@@ -983,7 +1008,11 @@ class VoiceConfigMixin:
             # 插件模式没有音频停止事件兜底，这里补一条抬起，防止键卡住。
             self._force_release_plugin_voice_tokens_locked(reason)
             return True
-        if self._voice_shortcut.apply(action, inject_mode=inject_mode):
+        if self._voice_shortcut.apply(
+            action,
+            inject_mode=inject_mode,
+            tap_edges=self._voice_slot_uses_tap_edges(self._active_voice_slot()),
+        ):
             self._plugin_voice_injected_tokens = None
             self._cancel_voice_hold_watchdog_locked()
             self._logger.info("voice shortcut edge released on %s", reason)
@@ -1045,7 +1074,10 @@ class VoiceConfigMixin:
         self._voice_raw_input_trigger_pending = False
         self._voice_audio_start_fallback_pending = False
         self._voice_pcm_forwarding_enabled = False
-        if self._voice_shortcut.apply(action):
+        if self._voice_shortcut.apply(
+            action,
+            tap_edges=self._voice_slot_uses_tap_edges(self._active_voice_slot()),
+        ):
             self._cancel_voice_hold_watchdog_locked()
             self._logger.info("voice hold hotkey released on %s", reason)
             if not self._voice_audio_stream_active:
