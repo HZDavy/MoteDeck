@@ -324,6 +324,15 @@
       "contributions": [
         "bug"
       ]
+    },
+    {
+      "login": "letjar",
+      "name": "letjar",
+      "avatar_url": "https://avatars.githubusercontent.com/u/113272301?v=4",
+      "profile": "https://github.com/letjar",
+      "contributions": [
+        "bug"
+      ]
     }
   ],
   "commitType": "docs",
