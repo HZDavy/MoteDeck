@@ -17,12 +17,16 @@ from .chromecast_pipe_windows import PipeError, inspect_peer, verify_peer
 
 # 蓝牙休眠、驱动宿主进程重启都会让接收通道短暂消失。这些原因留在同一个提权
 # 进程里重新枚举设备、重新附着就能恢复，不该直接停服让用户手动点重启。
+# peer_lost 同属这一类：遥控器休眠后父进程会阻塞在 GATT 调用上、来不及续租，
+# 租约到期只说明“父进程暂时没心跳”，不代表它已经没了（管道仍开着）。此时按
+# 同一套退避重连，等父进程恢复续租或遥控器醒来重新附着即可，不该直接停服。
+# 父进程真的退出时，pipe 会 EOF、通道 closed，下面的恢复分支会直接 raise。
 RECOVERABLE_REASONS = frozenset({
     "hid_host_detached", "hid_callback_failed", "hid_queue_overflow",
     "hid_capture_failed", "hid_source_unconfirmed", "capture_lost",
     "capture_failed", "radio_ambiguous", "device_not_found", "device_open_failed",
     "hid_tap_process_gone", "hid_tap_service_unavailable",
-    "hid_tap_transport_failed", "hid_tap_timeout",
+    "hid_tap_transport_failed", "hid_tap_timeout", "peer_lost",
 })
 _RETRY_DELAYS = (1.0, 2.0, 5.0, 10.0)
 # 语音发现失败且不是布线/能力问题时，整栈重建后重新尝试的次数上限。
@@ -298,7 +302,10 @@ async def receive(identity, parent, pipe):
                 stop = False
                 while time.monotonic() < wait_until:
                     now = time.monotonic()
-                    if not lease.alive(now):
+                    if not lease.alive(now) and (events.closed or commands.closed):
+                        # 租约到期且通道已关，说明父进程真的走了，不再重试。
+                        # 通道还开着时只是父进程暂时没续租（见上面注释），
+                        # 继续留在退避里等它恢复，不要误判成丢失而停服。
                         raise PipeError("peer_lost")
                     if now - last_peer >= 1:
                         verify_peer(inspect_peer(parent.pid), parent)

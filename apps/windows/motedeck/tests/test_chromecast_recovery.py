@@ -24,7 +24,7 @@ class RecoveryPolicyTests(unittest.TestCase):
                        "capture_failed", "radio_ambiguous", "device_not_found",
                        "device_open_failed", "hid_tap_process_gone",
                        "hid_tap_service_unavailable", "hid_tap_transport_failed",
-                       "hid_tap_timeout"):
+                       "hid_tap_timeout", "peer_lost"):
             with self.subTest(reason=reason):
                 self.assertIn(reason, chromecast_hid_worker.RECOVERABLE_REASONS)
                 self.assertIn(reason, DIAGNOSTIC_REASONS)
@@ -32,7 +32,7 @@ class RecoveryPolicyTests(unittest.TestCase):
     def test_unrecoverable_reasons_still_stop_the_receiver(self):
         for reason in ("hid_symbol_unavailable", "hid_symbol_no_public_pdb", "hid_gatt_unavailable",
                        "source_unconfirmed", "permission_required", "unsupported_layout",
-                       "peer_lost", "invalid_message", "hid_tap_access_denied",
+                       "invalid_message", "hid_tap_access_denied",
                        "hid_tap_failed"):
             with self.subTest(reason=reason):
                 self.assertNotIn(reason, chromecast_hid_worker.RECOVERABLE_REASONS)
